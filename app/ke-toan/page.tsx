@@ -281,10 +281,57 @@ type DashboardSettings = {
   cityChart: "area" | "bar" | "line";
   stockChart: "table" | "bar" | "pie";
 };
+type ComboComponent = {
+  name: string;
+  key: string;
+  deductInFullSet: boolean;
+  keywords?: string[];
+};
+
+type ComboRule = {
+  id?: number | string;
+  sku: string;
+  name: string;
+  fullSetLabel: string;
+  components: ComboComponent[];
+};
+
+const DEFAULT_COMBO_RULES: ComboRule[] = [
+  {
+    sku: "S001",
+    name: "SET ba lỗ - chân váy",
+    fullSetLabel: "Full set",
+    components: [
+      { name: "Ba lỗ", key: "ao", deductInFullSet: true, keywords: ["ba lo", "ao"] },
+      { name: "Chân váy", key: "chan-vay", deductInFullSet: true, keywords: ["chan vay", "vay"] },
+    ],
+  },
+  {
+    sku: "S002",
+    name: "SET yoga (Áo · Quần · Bra)",
+    fullSetLabel: "Full set",
+    components: [
+      { name: "Áo", key: "ao", deductInFullSet: true, keywords: ["ao"] },
+      { name: "Quần", key: "quan", deductInFullSet: true, keywords: ["quan"] },
+      { name: "Bra", key: "bra", deductInFullSet: false, keywords: ["bra"] },
+    ],
+  },
+  {
+    sku: "S003",
+    name: "SET (Áo · Quần)",
+    fullSetLabel: "Full set",
+    components: [
+      { name: "Áo", key: "ao", deductInFullSet: true, keywords: ["ao"] },
+      { name: "Quần", key: "quan", deductInFullSet: true, keywords: ["quan"] },
+    ],
+  },
+];
+
 type StoreSettings = {
   orderChannels: NamedOption[];
   shippingProviders: NamedOption[];
   dashboard: DashboardSettings;
+  comboRules?: ComboRule[];
 };
 type StoreData = {
   monthlyPlatformFees: Record<string, number>;
@@ -346,6 +393,7 @@ const emptyData: StoreData = {
       cityChart: "area",
       stockChart: "table",
     },
+    comboRules: structuredClone(DEFAULT_COMBO_RULES),
   },
 };
 const money = new Intl.NumberFormat("vi-VN", {
@@ -515,8 +563,52 @@ function catalogIdentityKey(skuValue: unknown, nameValue: unknown) {
   return `${sku}:${name}`;
 }
 
-function productPriceKey(skuValue: unknown, nameValue: unknown) {
+function productPriceKey(
+  skuValue: unknown,
+  nameValue: unknown,
+  comboRules?: ComboRule[],
+) {
   const [sku, name] = catalogIdentityKey(skuValue, nameValue).split(":");
+  const rules = comboRules && comboRules.length > 0 ? comboRules : DEFAULT_COMBO_RULES;
+  const currentRule = rules.find(
+    (r) => r.sku.trim().toUpperCase() === String(skuValue ?? "").trim().toUpperCase(),
+  );
+  if (currentRule) {
+    const isFullSet =
+      !name ||
+      name.includes("full set") ||
+      (name.includes("set") &&
+        !currentRule.components.some((c) => {
+          const compNorm = c.name
+            .toLocaleLowerCase("vi")
+            .replace(/[^a-z0-9]+/g, " ")
+            .trim();
+          return compNorm && name.includes(compNorm);
+        }));
+    if (isFullSet) {
+      return `${currentRule.sku}:full-set`;
+    }
+    for (const comp of currentRule.components) {
+      const compNorm = comp.name
+        .toLocaleLowerCase("vi")
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim();
+      if (compNorm && name.includes(compNorm)) {
+        return `${currentRule.sku}:${comp.key}`;
+      }
+      if (comp.keywords) {
+        for (const kw of comp.keywords) {
+          const kwNorm = kw
+            .toLocaleLowerCase("vi")
+            .replace(/[^a-z0-9]+/g, " ")
+            .trim();
+          if (kwNorm && name.includes(kwNorm)) {
+            return `${currentRule.sku}:${comp.key}`;
+          }
+        }
+      }
+    }
+  }
   if (sku === "S001") {
     if (name.includes("full set") || name.includes("set ba lo"))
       return "S001:full-set";
@@ -529,6 +621,16 @@ function productPriceKey(skuValue: unknown, nameValue: unknown) {
     if (name.includes("quan")) return "S002:quan";
     if (name.includes("bra")) return "S002:bra";
     if (name.includes("ao")) return "S002:ao";
+  }
+  if (sku === "S003") {
+    if (
+      !name ||
+      name.includes("full set") ||
+      (name.includes("set") && !name.includes("ao") && !name.includes("quan"))
+    )
+      return "S003:full-set";
+    if (name.includes("quan")) return "S003:quan";
+    if (name.includes("ao")) return "S003:ao";
   }
   return `${sku}:${name}`;
 }
@@ -2131,6 +2233,9 @@ function WorkbookView({
             <TabsTrigger value="catalog">
               Mã sản phẩm ({data.catalogRows.length})
             </TabsTrigger>
+            <TabsTrigger value="comboRules">
+              Cấu hình Set / Combo ({(data.settings.comboRules ?? DEFAULT_COMBO_RULES).length})
+            </TabsTrigger>
           </TabsList>
         </div>
         {channels.map((channel) => (
@@ -2155,6 +2260,9 @@ function WorkbookView({
             columns={catalogColumns}
             post={post}
           />
+        </TabsContent>
+        <TabsContent value="comboRules">
+          <ComboRulesManager data={data} post={post} />
         </TabsContent>
       </Tabs>
     </div>
@@ -2849,7 +2957,7 @@ function CreateOrderDialog({
   const inventory = data.inventoryRows.filter(
     (row) => row.snapshotDate === latestSnapshot,
   );
-  const choices = [
+  const rawChoices = [
     ...new Map(
       [
         ...inventory.filter(
@@ -2878,8 +2986,50 @@ function CreateOrderDialog({
       ].map((choice) => [catalogIdentityKey(choice.sku, choice.name), choice]),
     ).values(),
   ];
+  const rules =
+    data.settings?.comboRules && data.settings.comboRules.length > 0
+      ? data.settings.comboRules
+      : DEFAULT_COMBO_RULES;
+  const setDefinitions: Record<string, string[]> = {
+    S001: ["Full set", "Ba lỗ", "Chân váy"],
+    S002: ["Full set", "Áo", "Quần", "Bra"],
+    S003: ["Full set", "Áo", "Quần"],
+  };
+  for (const rule of rules) {
+    setDefinitions[rule.sku] = [
+      rule.fullSetLabel || "Full set",
+      ...rule.components.map((c) => c.name),
+    ];
+  }
+  const choicesMap = new Map(
+    rawChoices.map((choice) => [catalogIdentityKey(choice.sku, choice.name), choice]),
+  );
+  for (const [sku, components] of Object.entries(setDefinitions)) {
+    const hasSku =
+      inventory.some((r) => r.sku === sku) ||
+      data.catalogRows.some((r) => r.sku === sku);
+    if (!hasSku) continue;
+    const defaultPrice =
+      data.catalogRows.find(
+        (r) => r.sku === sku && productPriceKey(r.sku, r.name, rules) === `${sku}:full-set`,
+      )?.price ??
+      data.catalogRows.find((r) => r.sku === sku)?.price ??
+      data.products.find((p) => p.sku === sku)?.salePrice ??
+      0;
+    for (const comp of components) {
+      const key = catalogIdentityKey(sku, comp);
+      if (!choicesMap.has(key)) {
+        const compPrice =
+          data.catalogRows.find(
+            (r) => productPriceKey(r.sku, r.name, rules) === productPriceKey(sku, comp, rules),
+          )?.price ?? (comp === "Full set" ? defaultPrice : 0);
+        choicesMap.set(key, { sku, name: comp, price: compPrice });
+      }
+    }
+  }
+  const choices = [...choicesMap.values()];
   const [selectedSku, selectedName] = productKey.split("|||");
-  const selectedPriceKey = productPriceKey(selectedSku, selectedName);
+  const selectedPriceKey = productPriceKey(selectedSku, selectedName, rules);
   const selectedUnitPrice =
     choices.find(
       (choice) =>
@@ -2888,11 +3038,21 @@ function CreateOrderDialog({
     )?.price ?? 0;
   const matchingRows = inventory.filter((row) => {
     if (row.sku !== selectedSku) return false;
-    const rowKey = productPriceKey(row.sku, row.itemType);
+    const rowKey = productPriceKey(row.sku, row.itemType, rules);
+    const currentRule = rules.find((r) => r.sku === selectedSku);
+    const isFullSet = selectedPriceKey === `${selectedSku}:full-set`;
+    if (isFullSet && currentRule) {
+      const fullSetKeys = currentRule.components
+        .filter((c) => c.deductInFullSet)
+        .map((c) => `${currentRule.sku}:${c.key}`);
+      if (fullSetKeys.includes(rowKey)) return true;
+    }
     return selectedPriceKey === "S001:full-set"
       ? rowKey === "S001:ao" || rowKey === "S001:chan-vay"
       : selectedPriceKey === "S002:full-set"
         ? rowKey === "S002:ao" || rowKey === "S002:quan"
+      : selectedPriceKey === "S003:full-set"
+        ? rowKey === "S003:ao" || rowKey === "S003:quan"
       : rowKey === selectedPriceKey ||
           (!row.itemType.trim() &&
             data.catalogRows.filter((item) => item.sku === selectedSku)
@@ -2911,26 +3071,42 @@ function CreateOrderDialog({
       { key: "oversize", name: "Oversize" },
     ] as const
   ).filter((option) => {
+    const currentRule = rules.find((r) => r.sku === selectedSku);
+    const isFullSet =
+      selectedPriceKey === `${selectedSku}:full-set` ||
+      selectedPriceKey === "S001:full-set" ||
+      selectedPriceKey === "S002:full-set" ||
+      selectedPriceKey === "S003:full-set";
     if (
+      !isFullSet &&
       selectedPriceKey !== "S001:full-set" &&
-      selectedPriceKey !== "S002:full-set"
+      selectedPriceKey !== "S002:full-set" &&
+      selectedPriceKey !== "S003:full-set"
     )
       return colorRows.some((row) => row[option.key] > 0);
-    const componentKeys =
-      selectedPriceKey === "S001:full-set"
+    const componentKeys = currentRule
+      ? currentRule.components
+          .filter((c) => c.deductInFullSet)
+          .map((c) => `${currentRule.sku}:${c.key}`)
+      : selectedPriceKey === "S001:full-set"
         ? ["S001:ao", "S001:chan-vay"]
-        : ["S002:ao", "S002:quan"];
+        : selectedPriceKey === "S002:full-set"
+          ? ["S002:ao", "S002:quan"]
+          : ["S003:ao", "S003:quan"];
     const components = componentKeys.map((key) =>
       colorRows.find(
-        (row) => productPriceKey(row.sku, row.itemType) === key,
+        (row) => productPriceKey(row.sku, row.itemType, rules) === key,
       ),
     );
     return Boolean(
-      components.every((row) => row && row[option.key] > 0),
+      components.length > 0 &&
+        components.every((row) => row && row[option.key] > 0),
     );
   });
   const productId =
-    data.products.find((product) => product.sku === selectedSku)?.id || 0;
+    data.products.find((product) => product.sku === selectedSku)?.id ||
+    data.catalogRows.find((item) => item.sku === selectedSku)?.id ||
+    1;
   const cartTotal = items.reduce((sum, item) => {
     const price =
       data.catalogRows.find(
@@ -3654,7 +3830,7 @@ function InventoryTable({
   const [onlyEmpty, setOnlyEmpty] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   if (!rows.length) return <Empty text="Chưa có bản kiểm kho trong tháng này." />;
-  const groups = [...new Map(rows.map((row) => [row.sku || `row-${row.id}`, rows.filter((item) => item.sku === row.sku)])).entries()].map(([sku, items]) => ({ sku, items, name: accountingInventoryGroupName(sku, items.map((item) => item.itemType), data.catalogRows.find((item) => item.sku === sku)?.name), total: items.reduce((sum, item) => sum + item.total, 0) })).filter((group) => `${group.sku} ${group.name}`.toLocaleLowerCase("vi").includes(search.toLocaleLowerCase("vi")) && (!onlyEmpty || group.total === 0));
+  const groups = [...new Map(rows.map((row) => [row.sku || `row-${row.id}`, rows.filter((item) => item.sku === row.sku)])).entries()].map(([sku, items]) => ({ sku, items, name: accountingInventoryGroupName(sku, items.map((item) => item.itemType), data.catalogRows.find((item) => item.sku === sku)?.name, data.settings?.comboRules), total: items.reduce((sum, item) => sum + item.total, 0) })).filter((group) => `${group.sku} ${group.name}`.toLocaleLowerCase("vi").includes(search.toLocaleLowerCase("vi")) && (!onlyEmpty || group.total === 0));
   return <div className="space-y-4">
     <div className="flex flex-col gap-3 sm:flex-row"><Input aria-label="Tìm trong kho" className="h-11 flex-1 rounded-2xl bg-[#f8fcff]" placeholder="Tìm theo mã hàng hoặc tên sản phẩm..." value={search} onChange={(event) => setSearch(event.target.value)} /><Button type="button" variant="outline" className={onlyEmpty ? "border-red-200 bg-red-50 text-red-700" : ""} onClick={() => setOnlyEmpty((value) => !value)}>Chỉ hiện hết hàng</Button></div>
     <DataTable headers={["Mã / Sản phẩm", "Màu", "S", "M", "L", "Free", "Oversize", "Tổng", "Trạng thái"]}>
@@ -3671,10 +3847,14 @@ function StockStatusPill({ state }: { state: string }) {
   return <span className={`inline-flex rounded-full px-3 py-1 text-xs font-black ${state === "Hết hàng" ? "bg-red-50 text-red-700" : state === "Sắp hết" ? "bg-amber-50 text-amber-700" : "bg-emerald-50 text-emerald-700"}`}>{state}</span>;
 }
 
-function accountingInventoryGroupName(sku: string, itemTypes: string[], fallback?: string) {
+function accountingInventoryGroupName(sku: string, itemTypes: string[], fallback?: string, comboRules?: ComboRule[]) {
   const variants = [...new Set(itemTypes.map((name) => name.trim()).filter(Boolean))];
+  const rules = comboRules && comboRules.length > 0 ? comboRules : DEFAULT_COMBO_RULES;
+  const currentRule = rules.find((r) => r.sku === sku);
+  if (currentRule) return currentRule.name;
   if (sku === "S001") return "SET ba lỗ - chân váy";
   if (sku === "S002") return "SET yoga (Áo · Quần · Bra)";
+  if (sku === "S003") return "SET (Áo · Quần)";
   return variants.length === 1 ? variants[0] : variants.join(" · ") || fallback || "Sản phẩm";
 }
 
@@ -3746,6 +3926,475 @@ function DailyInventoryReport({
   );
 }
 
+function ComboRulesManager({
+  data,
+  post,
+}: {
+  data: StoreData;
+  post: Post;
+}) {
+  const rules =
+    data.settings?.comboRules && data.settings.comboRules.length > 0
+      ? data.settings.comboRules
+      : DEFAULT_COMBO_RULES;
+  const [editingRule, setEditingRule] = useState<ComboRule | null>(null);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const handleEdit = (rule: ComboRule) => {
+    setEditingRule(rule);
+    setDialogOpen(true);
+  };
+
+  const handleAddNew = () => {
+    setEditingRule({
+      sku: "",
+      name: "",
+      fullSetLabel: "Full set",
+      components: [
+        { name: "Áo", key: "ao", deductInFullSet: true, keywords: ["ao"] },
+        { name: "Quần", key: "quan", deductInFullSet: true, keywords: ["quan"] },
+      ],
+    });
+    setDialogOpen(true);
+  };
+
+  const handleDelete = async (sku: string) => {
+    if (!window.confirm(`Bạn có chắc chắn muốn xóa cấu hình logic Set cho mã ${sku}?`)) return;
+    setBusy(true);
+    try {
+      await post({ action: "deleteComboRule", sku }, `Đã xóa cấu hình Set ${sku}`);
+    } catch (e: any) {
+      toast.error(e.message || "Xóa thất bại");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <Panel
+        title="Cấu hình Logic Trừ Kho Theo Set / Combo"
+        subtitle="Thiết lập quy tắc trừ kho tự động khi bán 1 Set (trừ đồng thời các món con) hoặc bán lẻ từng món (chỉ trừ món tương ứng) cho bất kỳ mã hàng nào."
+        action={
+          <Button
+            type="button"
+            onClick={handleAddNew}
+            className="flex items-center gap-1.5 bg-[#1f4e78] text-white hover:bg-[#163a5d]"
+          >
+            <Plus className="h-4 w-4" />
+            + Thêm mã Set mới
+          </Button>
+        }
+      >
+        <div className="overflow-x-auto rounded-xl border border-[#c9dceb] bg-white">
+          <Table>
+            <TableHeader className="bg-[#f0f7fd]">
+              <TableRow>
+                <TableHead className="font-bold text-[#1f4e78]">Mã SKU</TableHead>
+                <TableHead className="font-bold text-[#1f4e78]">Tên Set hiển thị</TableHead>
+                <TableHead className="font-bold text-[#1f4e78]">Tên gói khi mua 1 Set</TableHead>
+                <TableHead className="font-bold text-[#1f4e78]">Các món con trong Set</TableHead>
+                <TableHead className="font-bold text-[#1f4e78]">Quy tắc trừ kho</TableHead>
+                <TableHead className="text-right font-bold text-[#1f4e78]">Thao tác</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rules.map((rule) => {
+                const fullSetDeducts = rule.components
+                  .filter((c) => c.deductInFullSet)
+                  .map((c) => c.name);
+                const retailOnly = rule.components
+                  .filter((c) => !c.deductInFullSet)
+                  .map((c) => c.name);
+                return (
+                  <TableRow key={rule.sku} className="hover:bg-sky-50/50">
+                    <TableCell className="font-black text-[#1f4e78]">
+                      <span className="rounded-md bg-blue-100 px-2.5 py-1 text-sm font-black text-blue-800">
+                        {rule.sku}
+                      </span>
+                    </TableCell>
+                    <TableCell className="font-medium text-[#183b56]">
+                      {rule.name}
+                    </TableCell>
+                    <TableCell className="text-sm font-semibold text-[#445267]">
+                      {rule.fullSetLabel || "Full set"}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-wrap gap-1.5">
+                        {rule.components.map((comp) => (
+                          <span
+                            key={comp.key || comp.name}
+                            className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                              comp.deductInFullSet
+                                ? "bg-emerald-100 text-emerald-800"
+                                : "bg-amber-100 text-amber-800"
+                            }`}
+                          >
+                            {comp.name} {comp.deductInFullSet ? "✓ (Trong Set)" : "(Chỉ mua lẻ)"}
+                          </span>
+                        ))}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-xs text-[#445267]">
+                      <div>
+                        <strong className="text-emerald-700">• Mua 1 Set:</strong> Trừ {fullSetDeducts.join(" + ")}
+                      </div>
+                      {retailOnly.length > 0 && (
+                        <div>
+                          <strong className="text-amber-700">• Món phụ:</strong> {retailOnly.join(", ")} (chỉ trừ khi mua lẻ)
+                        </div>
+                      )}
+                      <div>
+                        <strong className="text-sky-700">• Mua lẻ:</strong> Trừ riêng từng món tương ứng
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <div className="flex justify-end gap-1.5">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => handleEdit(rule)}
+                          className="h-8 px-2.5 text-xs font-bold text-[#1f4e78]"
+                        >
+                          Sửa
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => handleDelete(rule.sku)}
+                          className="h-8 px-2.5 text-xs font-bold text-red-600 hover:bg-red-50 hover:text-red-700"
+                        >
+                          Xóa
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </div>
+      </Panel>
+
+      <ComboRuleEditorDialog
+        open={dialogOpen}
+        onOpenChange={setDialogOpen}
+        rule={editingRule}
+        post={post}
+      />
+    </div>
+  );
+}
+
+function ComboRuleEditorDialog({
+  open,
+  onOpenChange,
+  rule,
+  post,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  rule: ComboRule | null;
+  post: Post;
+}) {
+  const [sku, setSku] = useState("");
+  const [name, setName] = useState("");
+  const [fullSetLabel, setFullSetLabel] = useState("Full set");
+  const [components, setComponents] = useState<ComboComponent[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (rule) {
+      setSku(rule.sku || "");
+      setName(rule.name || "");
+      setFullSetLabel(rule.fullSetLabel || "Full set");
+      setComponents(
+        rule.components && rule.components.length > 0
+          ? rule.components.map((c) => ({ ...c }))
+          : [
+              { name: "Áo", key: "ao", deductInFullSet: true, keywords: ["ao"] },
+              { name: "Quần", key: "quan", deductInFullSet: true, keywords: ["quan"] },
+            ],
+      );
+    } else {
+      setSku("");
+      setName("");
+      setFullSetLabel("Full set");
+      setComponents([
+        { name: "Áo", key: "ao", deductInFullSet: true, keywords: ["ao"] },
+        { name: "Quần", key: "quan", deductInFullSet: true, keywords: ["quan"] },
+      ]);
+    }
+  }, [rule, open]);
+
+  const addComponent = () => {
+    setComponents((prev) => [
+      ...prev,
+      {
+        name: "",
+        key: "",
+        deductInFullSet: true,
+        keywords: [],
+      },
+    ]);
+  };
+
+  const removeComponent = (idx: number) => {
+    setComponents((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const updateComponent = (idx: number, patch: Partial<ComboComponent>) => {
+    setComponents((prev) =>
+      prev.map((c, i) => {
+        if (i !== idx) return c;
+        const updated = { ...c, ...patch };
+        if (patch.name !== undefined && !c.key) {
+          updated.key = patch.name
+            .toLocaleLowerCase("vi")
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "")
+            .replace(/đ/g, "d")
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-+|-+$/g, "");
+        }
+        return updated;
+      }),
+    );
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const cleanSku = sku.trim().toUpperCase();
+    if (!cleanSku) {
+      toast.error("Vui lòng nhập mã SKU (ví dụ: S004, SET01...)");
+      return;
+    }
+    if (components.length === 0) {
+      toast.error("Vui lòng thêm ít nhất 1 phân loại / món trong Set");
+      return;
+    }
+    const cleanComponents: ComboComponent[] = components.map((c) => {
+      const name = c.name.trim();
+      const key =
+        c.key.trim() ||
+        name
+          .toLocaleLowerCase("vi")
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/đ/g, "d")
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "");
+      return {
+        name: name || key,
+        key: key || "item",
+        deductInFullSet: Boolean(c.deductInFullSet),
+        keywords: Array.isArray(c.keywords)
+          ? c.keywords.filter(Boolean)
+          : String(c.keywords || "")
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean),
+      };
+    });
+
+    const ruleToSave: ComboRule = {
+      sku: cleanSku,
+      name: name.trim() || `SET ${cleanSku}`,
+      fullSetLabel: fullSetLabel.trim() || "Full set",
+      components: cleanComponents,
+    };
+
+    setBusy(true);
+    try {
+      await post(
+        { action: "saveComboRule", rule: ruleToSave },
+        `Đã lưu cấu hình Set ${cleanSku} thành công`,
+      );
+      onOpenChange(false);
+    } catch (err: any) {
+      toast.error(err.message || "Lỗi lưu cấu hình");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>
+            {rule?.sku ? `Chỉnh sửa cấu hình Set ${rule.sku}` : "Thêm quy tắc Set / Combo mới"}
+          </DialogTitle>
+          <DialogDescription>
+            Quy định cách trừ kho tự động khi khách mua nguyên set hoặc mua lẻ. Cấu hình sẽ áp dụng ngay lập tức cho việc đặt đơn và kiểm kho.
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <Label className="font-bold">Mã SKU của Set (ví dụ: S003, S004, SET01)</Label>
+              <Input
+                value={sku}
+                onChange={(e) => setSku(e.target.value.toUpperCase())}
+                placeholder="Ví dụ: S004"
+                disabled={busy}
+                className="mt-1 font-bold uppercase"
+                required
+              />
+            </div>
+            <div>
+              <Label className="font-bold">Tên hiển thị nhóm sản phẩm</Label>
+              <Input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Ví dụ: SET thể thao (Áo + Quần)"
+                disabled={busy}
+                className="mt-1"
+              />
+            </div>
+          </div>
+
+          <div>
+            <Label className="font-bold">Tên gọi khi khách mua nguyên 1 Set</Label>
+            <Input
+              value={fullSetLabel}
+              onChange={(e) => setFullSetLabel(e.target.value)}
+              placeholder="Full set (mặc định)"
+              disabled={busy}
+              className="mt-1"
+            />
+            <p className="mt-1 text-xs text-[#64748b]">
+              Ví dụ: &quot;Full set&quot; hoặc &quot;SET&quot;. Khi đơn hàng có tên này, hệ thống sẽ tự động trừ các món có tích chọn bên dưới.
+            </p>
+          </div>
+
+          <div className="space-y-2 rounded-xl border border-[#c9dceb] bg-[#f8fcff] p-3">
+            <div className="flex items-center justify-between">
+              <Label className="font-black text-[#1f4e78]">
+                Danh sách các món con trong Set / Combo:
+              </Label>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={addComponent}
+                className="h-7 text-xs font-bold text-[#1f4e78]"
+              >
+                + Thêm món con
+              </Button>
+            </div>
+
+            <div className="space-y-3 pt-2">
+              {components.map((comp, idx) => (
+                <div
+                  key={idx}
+                  className="rounded-lg border border-[#d9eaf7] bg-white p-3 shadow-sm space-y-2"
+                >
+                  <div className="grid gap-2 sm:grid-cols-12 items-center">
+                    <div className="sm:col-span-5">
+                      <Label className="text-xs font-semibold text-[#445267]">Tên món</Label>
+                      <Input
+                        value={comp.name}
+                        onChange={(e) => updateComponent(idx, { name: e.target.value })}
+                        placeholder="Ví dụ: Áo, Quần, Chân váy..."
+                        className="mt-0.5 h-8 text-sm"
+                        required
+                      />
+                    </div>
+                    <div className="sm:col-span-4">
+                      <Label className="text-xs font-semibold text-[#445267]">Mã định danh (key)</Label>
+                      <Input
+                        value={comp.key}
+                        onChange={(e) => updateComponent(idx, { key: e.target.value })}
+                        placeholder="ao, quan, chan-vay..."
+                        className="mt-0.5 h-8 text-sm font-mono"
+                      />
+                    </div>
+                    <div className="sm:col-span-3 flex justify-end pt-4 sm:pt-0">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => removeComponent(idx)}
+                        disabled={components.length <= 1}
+                        className="h-8 text-xs text-red-600 hover:bg-red-50"
+                      >
+                        Xóa món này
+                      </Button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-2 pt-1 border-t border-slate-100 sm:flex-row sm:items-center sm:justify-between">
+                    <label className="flex items-center gap-2 cursor-pointer select-none text-xs font-bold text-[#1f4e78]">
+                      <input
+                        type="checkbox"
+                        checked={comp.deductInFullSet}
+                        onChange={(e) =>
+                          updateComponent(idx, { deductInFullSet: e.target.checked })
+                        }
+                        className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                      />
+                      <span>Trừ kho món này khi khách mua 1 Set (Full set)</span>
+                    </label>
+
+                    <div className="text-xs text-[#64748b]">
+                      {comp.deductInFullSet ? (
+                        <span className="text-emerald-700 font-semibold">
+                          ✓ Trừ khi mua Set & trừ khi mua lẻ
+                        </span>
+                      ) : (
+                        <span className="text-amber-700 font-semibold">
+                          ⚠ Chỉ trừ khi mua lẻ món này (không kèm trong set)
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="rounded-lg bg-sky-50 p-3 text-xs text-[#1f4e78] space-y-1">
+            <p className="font-bold">💡 Tóm tắt logic hoạt động:</p>
+            <p>
+              1. <strong>Khi khách mua 1 Set ({fullSetLabel || "Full set"}):</strong> Tự động trừ đồng thời tất cả các món có đánh dấu <i>&quot;Trừ kho món này khi khách mua 1 Set&quot;</i> trong kho.
+            </p>
+            <p>
+              2. <strong>Khi khách mua lẻ (ví dụ chỉ mua Áo hoặc chỉ mua Quần):</strong> Hệ thống chỉ trừ đúng 1 món lẻ tương ứng được mua.
+            </p>
+            <p>
+              3. Cấu hình tự động lưu vào hệ thống và có hiệu lực ngay cho đơn hàng thủ công, đơn Shopee, đổi size và kiểm kho.
+            </p>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={() => onOpenChange(false)}
+            >
+              Hủy
+            </Button>
+            <Button
+              type="submit"
+              disabled={busy}
+              className="bg-[#1f4e78] font-bold text-white hover:bg-[#163a5d]"
+            >
+              {busy ? "Đang lưu..." : "Lưu cấu hình Set"}
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function ProductsView({
   data,
   post,
@@ -3786,6 +4435,7 @@ function ProductsView({
           <TabsTrigger value="stock">Tồn kho</TabsTrigger>
           <TabsTrigger value="check">Kiểm kho hằng ngày</TabsTrigger>
           <TabsTrigger value="history">Lịch sử kho</TabsTrigger>
+          <TabsTrigger value="comboRules">Cấu hình Set / Combo</TabsTrigger>
         </TabsList>
       </div>
       <TabsContent value="stock">
@@ -3814,6 +4464,9 @@ function ProductsView({
       </TabsContent>
       <TabsContent value="history">
         <DailyInventoryReport rows={monthRows} data={data} />
+      </TabsContent>
+      <TabsContent value="comboRules">
+        <ComboRulesManager data={data} post={post} />
       </TabsContent>
     </Tabs>
   );
@@ -3972,13 +4625,24 @@ function StockEventView({
     (data.catalogRows.filter((item) => item.sku === row.sku).length === 1
       ? data.catalogRows.find((item) => item.sku === row.sku)?.name || ""
       : "");
-  const selectedTypeKey = productPriceKey(selectedSku, selectedType);
+  const rules =
+    data.settings?.comboRules && data.settings.comboRules.length > 0
+      ? data.settings.comboRules
+      : DEFAULT_COMBO_RULES;
+  const currentRule = rules.find((r) => r.sku === selectedSku);
+  const selectedTypeKey = productPriceKey(selectedSku, selectedType, rules);
   const fullSetKeys =
-    selectedTypeKey === "S001:full-set"
-      ? ["S001:ao", "S001:chan-vay"]
-      : selectedTypeKey === "S002:full-set"
-        ? ["S002:ao", "S002:quan"]
-        : [];
+    selectedTypeKey === `${selectedSku}:full-set` && currentRule
+      ? currentRule.components
+          .filter((c) => c.deductInFullSet)
+          .map((c) => `${currentRule.sku}:${c.key}`)
+      : selectedTypeKey === "S001:full-set"
+        ? ["S001:ao", "S001:chan-vay"]
+        : selectedTypeKey === "S002:full-set"
+          ? ["S002:ao", "S002:quan"]
+          : selectedTypeKey === "S003:full-set"
+            ? ["S003:ao", "S003:quan"]
+            : [];
   const availableColors = fullSetKeys.length
     ? [...new Set(sourceRows.map((row) => row.color).filter(Boolean))].filter(
         (color) =>
@@ -3987,22 +4651,35 @@ function StockEventView({
               (row) =>
                 catalogIdentityKey("", row.color) ===
                   catalogIdentityKey("", color) &&
-                productPriceKey(row.sku, stockType(row)) === key,
+                productPriceKey(row.sku, stockType(row), rules) === key,
             ),
           ),
       )
     : [...new Set(sourceRows.filter(
-        (row) => productPriceKey(selectedSku, stockType(row)) === selectedTypeKey,
+        (row) => productPriceKey(selectedSku, stockType(row), rules) === selectedTypeKey,
       ).map((row) => row.color).filter(Boolean))];
   const inventoryTypeOptions = [...new Set(sourceRows.map(stockType).filter(Boolean))];
+  const ruleRequiredKeys = currentRule
+    ? currentRule.components
+        .filter((c) => c.deductInFullSet)
+        .map((c) => `${currentRule.sku}:${c.key}`)
+    : [];
   const hasFullSet =
+    (ruleRequiredKeys.length > 0 &&
+      ruleRequiredKeys.every((key) =>
+        sourceRows.some((row) => productPriceKey(row.sku, stockType(row), rules) === key),
+      )) ||
     (selectedSku === "S001" &&
       ["S001:ao", "S001:chan-vay"].every((key) =>
-        sourceRows.some((row) => productPriceKey(row.sku, stockType(row)) === key),
+        sourceRows.some((row) => productPriceKey(row.sku, stockType(row), rules) === key),
       )) ||
     (selectedSku === "S002" &&
       ["S002:ao", "S002:quan"].every((key) =>
-        sourceRows.some((row) => productPriceKey(row.sku, stockType(row)) === key),
+        sourceRows.some((row) => productPriceKey(row.sku, stockType(row), rules) === key),
+      )) ||
+    (selectedSku === "S003" &&
+      ["S003:ao", "S003:quan"].every((key) =>
+        sourceRows.some((row) => productPriceKey(row.sku, stockType(row), rules) === key),
       ));
   const itemTypeOptions = [
     ...(hasFullSet ? ["Full set"] : []),
@@ -4097,19 +4774,27 @@ function StockEventView({
           .filter(Boolean),
       ),
     ];
-    const requestedKey = productPriceKey(source.sku, source.itemType);
+    const requestedKey = productPriceKey(source.sku, source.itemType, rules);
     const matchingType = matchingTypes.find(
-      (itemType) => productPriceKey(source.sku, itemType) === requestedKey,
+      (itemType) => productPriceKey(source.sku, itemType, rules) === requestedKey,
     );
+    const isRuleFullSet = rules.some((r) => requestedKey === `${r.sku}:full-set`);
+    const isRuleSku = rules.some((r) => r.sku === source.sku);
     const sourceIsFullSet =
-      requestedKey === "S001:full-set" || requestedKey === "S002:full-set";
+      isRuleFullSet ||
+      requestedKey === "S001:full-set" ||
+      requestedKey === "S002:full-set" ||
+      requestedKey === "S003:full-set";
     setSelectedType(
       sourceIsFullSet
         ? "Full set"
         : matchingType ||
             (matchingTypes.length === 1
               ? matchingTypes[0]
-              : source.sku === "S001" || source.sku === "S002"
+              : isRuleSku ||
+                  source.sku === "S001" ||
+                  source.sku === "S002" ||
+                  source.sku === "S003"
                 ? "Full set"
                 : ""),
     );

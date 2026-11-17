@@ -21,6 +21,11 @@ const priceKey = (sku, name) => {
     if (normalizedName.includes("bra")) return "S002:bra";
     if (normalizedName.includes("áo")) return "S002:ao";
   }
+  if (normalizedSku === "S003") {
+    if (normalizedName.includes("full set") || normalizedName.includes("set")) return "S003:full-set";
+    if (normalizedName.includes("quần")) return "S003:quan";
+    if (normalizedName.includes("áo")) return "S003:ao";
+  }
   return identity(normalizedSku, normalizedName);
 };
 async function record(state, eventType, overrides = {}) {
@@ -49,10 +54,11 @@ test("unknown type or color rejects atomically instead of creating a product or 
     }
   }
 });
-test("returning a full S001 or S002 set restores both stock components but not bra", async () => {
+test("returning a full S001, S002 or S003 set restores both stock components but not bra", async () => {
   for (const [sku, components] of [
     ["S001", ["Áo", "Chân váy"]],
     ["S002", ["Áo", "Quần", "Bra"]],
+    ["S003", ["Áo", "Quần"]],
   ]) {
     const state = {
       inventoryRows: components.map((itemType, index) => ({

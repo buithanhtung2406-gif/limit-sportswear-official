@@ -265,10 +265,57 @@ type DashboardSettings = {
   cityChart: "area" | "bar" | "line";
   stockChart: "table" | "bar" | "pie";
 };
+export type ComboComponent = {
+  name: string;
+  key: string;
+  deductInFullSet: boolean;
+  keywords?: string[];
+};
+
+export type ComboRule = {
+  id?: number | string;
+  sku: string;
+  name: string;
+  fullSetLabel: string;
+  components: ComboComponent[];
+};
+
+const DEFAULT_COMBO_RULES: ComboRule[] = [
+  {
+    sku: "S001",
+    name: "SET ba lỗ - chân váy",
+    fullSetLabel: "Full set",
+    components: [
+      { name: "Ba lỗ", key: "ao", deductInFullSet: true, keywords: ["ba lo", "ao"] },
+      { name: "Chân váy", key: "chan-vay", deductInFullSet: true, keywords: ["chan vay", "vay"] },
+    ],
+  },
+  {
+    sku: "S002",
+    name: "SET yoga (Áo · Quần · Bra)",
+    fullSetLabel: "Full set",
+    components: [
+      { name: "Áo", key: "ao", deductInFullSet: true, keywords: ["ao"] },
+      { name: "Quần", key: "quan", deductInFullSet: true, keywords: ["quan"] },
+      { name: "Bra", key: "bra", deductInFullSet: false, keywords: ["bra"] },
+    ],
+  },
+  {
+    sku: "S003",
+    name: "SET (Áo · Quần)",
+    fullSetLabel: "Full set",
+    components: [
+      { name: "Áo", key: "ao", deductInFullSet: true, keywords: ["ao"] },
+      { name: "Quần", key: "quan", deductInFullSet: true, keywords: ["quan"] },
+    ],
+  },
+];
+
 type StoreSettings = {
   orderChannels: NamedOption[];
   shippingProviders: NamedOption[];
   dashboard: DashboardSettings;
+  comboRules?: ComboRule[];
 };
 type StoreState = {
   monthlyPlatformFees: Record<string, number>;
@@ -325,6 +372,7 @@ function emptyState(): StoreState {
         cityChart: "area",
         stockChart: "table",
       },
+      comboRules: structuredClone(DEFAULT_COMBO_RULES),
     },
     nextId: 1,
   };
@@ -418,37 +466,48 @@ function normalizeState(state: StoreState) {
     )
       row.itemType = "Chân váy";
   }
+  state.settings.comboRules ||= structuredClone(DEFAULT_COMBO_RULES);
+  for (const def of DEFAULT_COMBO_RULES) {
+    if (!state.settings.comboRules.some((r) => r.sku.toUpperCase() === def.sku.toUpperCase())) {
+      state.settings.comboRules.push(structuredClone(def));
+    }
+  }
+  const comboRules = state.settings.comboRules;
+  const comboRuleMap = new Map(comboRules.map((r) => [r.sku.toUpperCase(), r]));
+
   const splitS002Rows: InventoryRow[] = [];
   for (const row of state.inventoryRows) {
-    if (row.sku !== "S002") {
+    const rule = comboRuleMap.get(row.sku.toUpperCase());
+    if (!rule) {
       splitS002Rows.push(row);
       continue;
     }
-    const key = productPriceKey(row.sku, row.itemType);
-    if (key === "S002:full-set") {
-      splitS002Rows.push({ ...row, itemType: "Áo" });
-      splitS002Rows.push({
-        ...row,
-        id: state.nextId++,
-        itemType: "Quần",
-      });
+    const key = productPriceKey(row.sku, row.itemType, comboRules);
+    if (key === `${rule.sku}:full-set`) {
+      const fullSetComps = rule.components.filter((c) => c.deductInFullSet !== false);
+      if (fullSetComps.length > 0) {
+        splitS002Rows.push({ ...row, itemType: fullSetComps[0].name });
+        for (let i = 1; i < fullSetComps.length; i++) {
+          splitS002Rows.push({
+            ...row,
+            id: state.nextId++,
+            itemType: fullSetComps[i].name,
+          });
+        }
+      } else {
+        splitS002Rows.push(row);
+      }
     } else {
+      const matchedComp = rule.components.find((c) => key === `${rule.sku}:${c.key}`);
       splitS002Rows.push({
         ...row,
-        itemType:
-          key === "S002:ao"
-            ? "Áo"
-            : key === "S002:quan"
-              ? "Quần"
-              : key === "S002:bra"
-                ? "Bra"
-              : row.itemType,
+        itemType: matchedComp ? matchedComp.name : row.itemType,
       });
     }
   }
   const mergedS002Rows = new Map<string, InventoryRow>();
   state.inventoryRows = splitS002Rows.filter((row) => {
-    if (row.sku !== "S002") return true;
+    if (!comboRuleMap.has(row.sku.toUpperCase())) return true;
     const key = [row.snapshotDate, row.sku, row.itemType, row.color]
       .map((value) => value.toLocaleLowerCase("vi"))
       .join("|||");
@@ -471,26 +530,56 @@ function normalizeState(state: StoreState) {
     if (!existing.note && row.note) existing.note = row.note;
     return false;
   });
-  const hasS002 = state.catalogRows.some((row) => row.sku === "S002");
-  for (const component of ["Áo", "Quần", "Bra"] as const) {
-    const componentKey = productPriceKey("S002", component);
-    const existingComponent = state.catalogRows.find(
-      (row) => productPriceKey(row.sku, row.name) === componentKey,
-    );
-    const sourceSku =
-      component === "Áo" ? "A002" : component === "Quần" ? "Q001" : "A003";
-    const suggestedPrice =
-      state.catalogRows.find((row) => row.sku === sourceSku)?.price ?? 0;
-    if (existingComponent && existingComponent.price === 0 && suggestedPrice > 0)
-      existingComponent.price = suggestedPrice;
-    else if (hasS002 && !existingComponent)
-      state.catalogRows.push({
+
+  for (const rule of comboRules) {
+    const hasRuleInStore =
+      state.catalogRows.some((row) => row.sku === rule.sku) ||
+      state.inventoryRows.some((row) => row.sku === rule.sku);
+    if (hasRuleInStore) {
+      for (const component of rule.components) {
+        const componentKey = productPriceKey(rule.sku, component.name, comboRules);
+        const existingComponent = state.catalogRows.find(
+          (row) => productPriceKey(row.sku, row.name, comboRules) === componentKey,
+        );
+        if (!existingComponent) {
+          state.catalogRows.push({
+            id: state.nextId++,
+            sku: rule.sku,
+            name: component.name,
+            price: 0,
+            costPrice: 0,
+          });
+        }
+      }
+    }
+  }
+  for (const catalog of state.catalogRows) {
+    if (!state.products.some((p) => p.sku === catalog.sku)) {
+      state.products.push({
         id: state.nextId++,
-        sku: "S002",
-        name: component,
-        price: suggestedPrice,
-        costPrice: 0,
+        sku: catalog.sku,
+        name: catalog.name,
+        color: "",
+        size: "",
+        salePrice: catalog.price,
+        stock: 0,
+        lowStockThreshold: 5,
       });
+    }
+  }
+  for (const row of state.inventoryRows) {
+    if (row.sku && !state.products.some((p) => p.sku === row.sku)) {
+      state.products.push({
+        id: state.nextId++,
+        sku: row.sku,
+        name: row.itemType || row.sku,
+        color: "",
+        size: "",
+        salePrice: 0,
+        stock: 0,
+        lowStockThreshold: 5,
+      });
+    }
   }
   for (const row of state.spxRows) {
     row.createDate ??= "";
@@ -654,7 +743,12 @@ const monthFrom = (value: unknown) => {
 };
 
 async function mutationMonth(action: string, body: Record<string, unknown>) {
-  if (action === "saveDashboardSettings") return "";
+  if (
+    action === "saveDashboardSettings" ||
+    action === "saveComboRule" ||
+    action === "deleteComboRule"
+  )
+    return "";
   const explicitMonth = monthFrom(body.editingMonth);
   if (action === "saveMonthlyPlatformFee") return explicitMonth;
   if (action === "deleteShopeeOrder" || action === "returnShopeeOrder") {
@@ -995,8 +1089,48 @@ function catalogIdentityKey(skuValue: unknown, nameValue: unknown) {
   return `${sku}:${name}`;
 }
 
-function productPriceKey(skuValue: unknown, nameValue: unknown) {
+function productPriceKey(
+  skuValue: unknown,
+  nameValue: unknown,
+  comboRules?: ComboRule[],
+) {
   const [sku, name] = catalogIdentityKey(skuValue, nameValue).split(":");
+  const rules =
+    comboRules && comboRules.length
+      ? comboRules
+      : typeof DEFAULT_COMBO_RULES !== "undefined"
+        ? DEFAULT_COMBO_RULES
+        : [];
+  const rule = rules.find((r) => r.sku.toUpperCase() === sku.toUpperCase());
+  if (rule) {
+    if (sku === "S002" && (name.includes("bra") || name === "bra")) return "S002:bra";
+
+    const fullSetSlug = catalogIdentityKey("", rule.fullSetLabel || "Full set").split(":")[1];
+    if (!name || name === "set" || name === fullSetSlug || name.includes("full set")) {
+      return `${rule.sku}:full-set`;
+    }
+
+    const matchedComps = rule.components.filter((comp) => {
+      const compSlug = catalogIdentityKey("", comp.name).split(":")[1];
+      if (comp.keywords && comp.keywords.length) {
+        return comp.keywords.some((kw) => {
+          const kwSlug = catalogIdentityKey("", kw).split(":")[1];
+          return kwSlug && name.includes(kwSlug);
+        });
+      }
+      return compSlug && name.includes(compSlug);
+    });
+
+    if (matchedComps.length > 1) {
+      return `${rule.sku}:full-set`;
+    }
+    if (matchedComps.length === 1) {
+      return `${rule.sku}:${matchedComps[0].key}`;
+    }
+    if (name.includes("set")) {
+      return `${rule.sku}:full-set`;
+    }
+  }
   if (sku === "S001") {
     if (
       name.includes("full set") ||
@@ -1022,6 +1156,16 @@ function productPriceKey(skuValue: unknown, nameValue: unknown) {
     if (name.includes("bra")) return "S002:bra";
     if (name.includes("ao")) return "S002:ao";
   }
+  if (sku === "S003") {
+    if (
+      !name ||
+      name.includes("full set") ||
+      (name.includes("set") && !name.includes("ao") && !name.includes("quan"))
+    )
+      return "S003:full-set";
+    if (name.includes("quan")) return "S003:quan";
+    if (name.includes("ao")) return "S003:ao";
+  }
   return `${sku}:${name}`;
 }
 
@@ -1036,6 +1180,12 @@ function catalogPrice(
     (row) => catalogIdentityKey(row.sku, row.name) === key,
   );
   if (exactMatch) return exactMatch.price;
+
+  const priceKey = productPriceKey(sku, productName, state.settings?.comboRules);
+  const priceKeyMatch = state.catalogRows.find(
+    (row) => productPriceKey(row.sku, row.name, state.settings?.comboRules) === priceKey,
+  );
+  if (priceKeyMatch) return priceKeyMatch.price;
 
   const sameSkuRows = state.catalogRows.filter(
     (row) => row.sku === sku.trim().toUpperCase(),
@@ -1108,23 +1258,44 @@ function adjustInventoryForOrder(
       row.sku === input.sku &&
       row.color.toLocaleLowerCase("vi") === normalizedColor,
   );
-  const requestedKey = productPriceKey(input.sku, input.productName);
+  const comboRules =
+    state.settings?.comboRules ||
+    (typeof DEFAULT_COMBO_RULES !== "undefined" ? DEFAULT_COMBO_RULES : []);
+  const requestedKey = comboRules
+    ? productPriceKey(input.sku, input.productName, comboRules)
+    : productPriceKey(input.sku, input.productName);
+  const currentRule = comboRules.find((r) => r.sku.toUpperCase() === input.sku.toUpperCase());
   const setDefinition =
-    requestedKey === "S001:full-set"
+    currentRule && requestedKey === `${currentRule.sku}:full-set`
       ? {
-          componentKeys: ["S001:ao", "S001:chan-vay"],
-          componentLabel: "Áo và Chân váy",
+          componentKeys: currentRule.components
+            .filter((c) => c.deductInFullSet !== false)
+            .map((c) => `${currentRule.sku}:${c.key}`),
+          componentLabel: currentRule.components
+            .filter((c) => c.deductInFullSet !== false)
+            .map((c) => c.name)
+            .join(" và "),
         }
-      : requestedKey === "S002:full-set"
+      : requestedKey === "S001:full-set"
         ? {
-            componentKeys: ["S002:ao", "S002:quan"],
-            componentLabel: "Áo và Quần",
+            componentKeys: ["S001:ao", "S001:chan-vay"],
+            componentLabel: "Áo và Chân váy",
           }
-        : null;
+        : requestedKey === "S002:full-set"
+          ? {
+              componentKeys: ["S002:ao", "S002:quan"],
+              componentLabel: "Áo và Quần",
+            }
+          : requestedKey === "S003:full-set"
+            ? {
+                componentKeys: ["S003:ao", "S003:quan"],
+                componentLabel: "Áo và Quần",
+              }
+            : null;
   const fullSetRows = setDefinition
       ? setDefinition.componentKeys.map((key) =>
           matchingRows.find(
-            (row) => productPriceKey(row.sku, row.itemType) === key,
+            (row) => productPriceKey(row.sku, row.itemType, comboRules) === key,
           ),
         )
       : [];
@@ -1155,7 +1326,7 @@ function adjustInventoryForOrder(
   }
   const inventory =
     matchingRows.find(
-      (row) => productPriceKey(row.sku, row.itemType) === requestedKey,
+      (row) => productPriceKey(row.sku, row.itemType, comboRules) === requestedKey,
     ) || (matchingRows.length === 1 ? matchingRows[0] : undefined);
   if (!inventory)
     throw new Error(
@@ -1376,9 +1547,23 @@ function validatedOrderItems(
     const color = text(item.color);
     const size = displaySize(text(item.size));
     const quantity = Number(item.quantity);
-    const product =
+    let product =
       state.products.find((entry) => entry.id === productId) ||
       state.products.find((entry) => entry.sku === sku);
+    if (!product && sku) {
+      const catalog = state.catalogRows.find((entry) => entry.sku === sku);
+      product = {
+        id: state.nextId++,
+        sku,
+        name: productName || catalog?.name || sku,
+        color: "",
+        size: "",
+        salePrice: catalog?.price || 0,
+        stock: 0,
+        lowStockThreshold: 5,
+      };
+      state.products.push(product);
+    }
     if (
       !product ||
       !sku ||
@@ -1776,6 +1961,7 @@ export async function GET(request: Request) {
     month,
     period: { mode: periodMode, start: periodStart, end: periodEnd },
     dashboardSettings: data.settings.dashboard,
+    comboRules: data.settings.comboRules,
     summary: {
       todayOrders:
         activeOrders.filter((order) => order.orderDate.startsWith(today))
@@ -1882,6 +2068,74 @@ export async function POST(request: Request) {
           stockChart: stockChart as DashboardSettings["stockChart"],
         };
         addAudit(state, "Dashboard", 0, "Cập nhật hiển thị", JSON.stringify(state.settings.dashboard));
+      });
+      return NextResponse.json({ ok: true });
+    }
+
+    if (action === "saveComboRule") {
+      const rawRule = body.rule as Partial<ComboRule> | undefined;
+      const sku = text(rawRule?.sku).toUpperCase();
+      if (!sku) return jsonError("Mã sản phẩm (SKU) không được để trống.");
+      const name = text(rawRule?.name) || `SET ${sku}`;
+      const fullSetLabel = text(rawRule?.fullSetLabel) || "Full set";
+      const rawComponents = Array.isArray(rawRule?.components) ? rawRule.components : [];
+      if (!rawComponents.length)
+        return jsonError("Cần ít nhất một món thành phần trong set.");
+      const components: ComboComponent[] = rawComponents.map((c: any) => {
+        const cName = text(c.name);
+        const cKey = text(c.key) || catalogIdentityKey("", cName).split(":")[1].replace(/\s+/g, "-");
+        const keywords = Array.isArray(c.keywords)
+          ? c.keywords.map((k: any) => text(k)).filter(Boolean)
+          : typeof c.keywords === "string"
+            ? c.keywords.split(",").map((k: string) => text(k)).filter(Boolean)
+            : [catalogIdentityKey("", cName).split(":")[1]];
+        return {
+          name: cName,
+          key: cKey,
+          deductInFullSet: c.deductInFullSet !== false,
+          keywords,
+        };
+      });
+      if (components.some((c) => !c.name))
+        return jsonError("Tên các món thành phần không được để trống.");
+
+      await mutateState((state) => {
+        state.settings.comboRules ||= structuredClone(DEFAULT_COMBO_RULES);
+        const index = state.settings.comboRules.findIndex(
+          (r) => r.sku.toUpperCase() === sku,
+        );
+        const newRule: ComboRule = {
+          id: rawRule?.id || state.nextId++,
+          sku,
+          name,
+          fullSetLabel,
+          components,
+        };
+        if (index >= 0) {
+          state.settings.comboRules[index] = newRule;
+        } else {
+          state.settings.comboRules.push(newRule);
+        }
+        addAudit(
+          state,
+          "Cấu hình Set",
+          0,
+          index >= 0 ? "Cập nhật Set" : "Thêm mới Set",
+          `${sku} — ${name} (${components.map((c) => c.name).join(", ")})`,
+        );
+      });
+      return NextResponse.json({ ok: true });
+    }
+
+    if (action === "deleteComboRule") {
+      const sku = text(body.sku).toUpperCase();
+      if (!sku) return jsonError("Mã sản phẩm (SKU) không hợp lệ.");
+      await mutateState((state) => {
+        state.settings.comboRules ||= structuredClone(DEFAULT_COMBO_RULES);
+        state.settings.comboRules = state.settings.comboRules.filter(
+          (r) => r.sku.toUpperCase() !== sku,
+        );
+        addAudit(state, "Cấu hình Set", 0, "Xóa cấu hình Set", `Đã xóa cấu hình set mã ${sku}`);
       });
       return NextResponse.json({ ok: true });
     }
@@ -2557,19 +2811,38 @@ export async function POST(request: Request) {
         }
         const sameColor = (value: string) =>
           catalogIdentityKey("", value) === catalogIdentityKey("", color);
-        const requestedKey = productPriceKey(sku, itemType);
+        const comboRules =
+          state.settings?.comboRules ||
+          (typeof DEFAULT_COMBO_RULES !== "undefined" ? DEFAULT_COMBO_RULES : []);
+        const requestedKey = productPriceKey(sku, itemType, comboRules);
+        const currentRule = comboRules.find((r) => r.sku.toUpperCase() === sku.toUpperCase());
         const fullSetDefinition =
-          requestedKey === "S001:full-set"
+          currentRule && requestedKey === `${currentRule.sku}:full-set`
             ? {
-                keys: ["S001:ao", "S001:chan-vay"],
-                label: "Áo và Chân váy",
+                keys: currentRule.components
+                  .filter((c) => c.deductInFullSet !== false)
+                  .map((c) => `${currentRule.sku}:${c.key}`),
+                label: currentRule.components
+                  .filter((c) => c.deductInFullSet !== false)
+                  .map((c) => c.name)
+                  .join(" và "),
               }
-            : requestedKey === "S002:full-set"
+            : requestedKey === "S001:full-set"
               ? {
-                  keys: ["S002:ao", "S002:quan"],
-                  label: "Áo và Quần",
+                  keys: ["S001:ao", "S001:chan-vay"],
+                  label: "Áo và Chân váy",
                 }
-              : null;
+              : requestedKey === "S002:full-set"
+                ? {
+                    keys: ["S002:ao", "S002:quan"],
+                    label: "Áo và Quần",
+                  }
+                : requestedKey === "S003:full-set"
+                  ? {
+                      keys: ["S003:ao", "S003:quan"],
+                      label: "Áo và Quần",
+                    }
+                  : null;
         let inventories = fullSetDefinition
           ? fullSetDefinition.keys.map((key) =>
               dayRows.find(
@@ -2678,16 +2951,27 @@ export async function POST(request: Request) {
           !movement.color ||
           value.toLocaleLowerCase("vi") ===
             movement.color.toLocaleLowerCase("vi");
+        const comboRules =
+          state.settings?.comboRules ||
+          (typeof DEFAULT_COMBO_RULES !== "undefined" ? DEFAULT_COMBO_RULES : []);
         const movementKey = productPriceKey(
           movement.sku,
           movement.productName,
+          comboRules,
         );
+        const currentRule = comboRules.find((r) => r.sku.toUpperCase() === movement.sku.toUpperCase());
         const fullSetKeys =
-          movementKey === "S001:full-set"
-            ? ["S001:ao", "S001:chan-vay"]
-            : movementKey === "S002:full-set"
-              ? ["S002:ao", "S002:quan"]
-              : [];
+          currentRule && movementKey === `${currentRule.sku}:full-set`
+            ? currentRule.components
+                .filter((c) => c.deductInFullSet !== false)
+                .map((c) => `${currentRule.sku}:${c.key}`)
+            : movementKey === "S001:full-set"
+              ? ["S001:ao", "S001:chan-vay"]
+              : movementKey === "S002:full-set"
+                ? ["S002:ao", "S002:quan"]
+                : movementKey === "S003:full-set"
+                  ? ["S003:ao", "S003:quan"]
+                  : [];
         const inventories = fullSetKeys.length
           ? fullSetKeys.map((key) =>
               state.inventoryRows.find(
