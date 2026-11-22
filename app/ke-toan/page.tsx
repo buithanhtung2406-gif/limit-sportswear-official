@@ -19,6 +19,7 @@ import {
   PackagePlus,
   PencilLine,
   Plus,
+  Printer,
   ReceiptText,
   RotateCcw,
   Settings2,
@@ -27,6 +28,7 @@ import {
   UnlockKeyhole,
   WalletCards,
 } from "lucide-react";
+import { CashBookPrinterDialog } from "@/components/cash-book-printer";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -5099,6 +5101,9 @@ function CashView({
   post: Post;
   selectedMonth: string;
 }) {
+  const [printerOpen, setPrinterOpen] = useState(false);
+  const [printerType, setPrinterType] = useState<"Thu" | "Chi" | "Quỹ">("Thu");
+
   const rowAmount = (row: Cash) => cashBookAmount(row, data.orders);
   const amountFor = (type: CashFlowType) => data.cash
     .filter((row) => row.type === type)
@@ -5108,6 +5113,60 @@ function CashView({
   const netMovement = income - expense + capitalNet + debtNet;
   return (
     <div className="space-y-6">
+      {/* Quick Print Toolbar (Thông tư 88/2021/TT-BTC) */}
+      <div className="flex flex-col justify-between gap-3 rounded-2xl border border-sky-200 bg-gradient-to-r from-sky-50 via-white to-blue-50 p-4 shadow-sm sm:flex-row sm:items-center">
+        <div>
+          <h3 className="flex items-center gap-2 text-base font-extrabold text-[#0c4a6e]">
+            <Printer className="h-5 w-5 text-sky-600" />
+            In sổ thuế & kế toán (Thông tư 88/2021/TT-BTC)
+          </h3>
+          <p className="mt-0.5 text-xs text-slate-500">
+            Xuất file in PDF/A4 hoặc Excel chuẩn biểu mẫu S1-HKD, S2-HKD, S3-HKD dùng để kê khai thuế và đối soát.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-8 gap-1.5 border-emerald-300 bg-emerald-50 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+            onClick={() => {
+              setPrinterType("Thu");
+              setPrinterOpen(true);
+            }}
+          >
+            <Printer className="h-3.5 w-3.5" />
+            Sổ thu (S2)
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-8 gap-1.5 border-rose-300 bg-rose-50 text-xs font-bold text-rose-800 hover:bg-rose-100"
+            onClick={() => {
+              setPrinterType("Chi");
+              setPrinterOpen(true);
+            }}
+          >
+            <Printer className="h-3.5 w-3.5" />
+            Sổ chi (S3)
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-8 gap-1.5 border-sky-300 bg-sky-50 text-xs font-bold text-sky-800 hover:bg-sky-100"
+            onClick={() => {
+              setPrinterType("Quỹ");
+              setPrinterOpen(true);
+            }}
+          >
+            <Printer className="h-3.5 w-3.5" />
+            Sổ quỹ (S1)
+          </Button>
+        </div>
+      </div>
+
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <CashSummaryCard label="Thu kinh doanh" value={income} tone="good" note="Tiền bán hàng; không gồm vốn và vay" />
         <CashSummaryCard label="Chi phí" value={expense} tone="expense" note="Chỉ các khoản chi hoạt động" />
@@ -5126,7 +5185,27 @@ function CashView({
       key={type}
       title={`Sổ ${type.toLowerCase()}`}
       subtitle={`${monthLabel(selectedMonth)} · ${rows.length} giao dịch · Tổng ${money.format(rows.reduce((sum, row) => sum + rowAmount(row), 0))}`}
-      action={<CashDialog post={post} selectedMonth={selectedMonth} />}
+      action={
+        <div className="flex items-center gap-2">
+          {["Thu", "Chi"].includes(type) && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-9 gap-1.5 border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              onClick={() => {
+                setPrinterType(type as "Thu" | "Chi");
+                setPrinterOpen(true);
+              }}
+              title={`In ${type === "Thu" ? "Sổ theo dõi doanh thu (Mẫu S2-HKD)" : "Sổ chi tiết chi phí (Mẫu S3-HKD)"}`}
+            >
+              <Printer className="h-4 w-4 text-slate-600" />
+              <span>In {type.toLowerCase()}</span>
+            </Button>
+          )}
+          <CashDialog post={post} selectedMonth={selectedMonth} />
+        </div>
+      }
     >
       <DataTable
         headers={[
@@ -5164,6 +5243,15 @@ function CashView({
     </Panel>
       );
     })}
+
+      <CashBookPrinterDialog
+        open={printerOpen}
+        onOpenChange={setPrinterOpen}
+        cashList={data.cash}
+        orders={data.orders}
+        defaultType={printerType}
+        selectedMonth={selectedMonth}
+      />
     </div>
   );
 }
@@ -5420,27 +5508,76 @@ function TaxView({
       !item.reference
     );
   }).length;
+  const [taxPrinterOpen, setTaxPrinterOpen] = useState(false);
+  const [taxPrinterType, setTaxPrinterType] = useState<"Thu" | "Chi" | "Quỹ">("Thu");
+
   return (
     <div className="space-y-6">
-      <section className="flex flex-col justify-between gap-4 rounded-2xl border border-[#bae6fd] bg-white p-5 shadow-sm md:flex-row md:items-center">
+      <section className="flex flex-col justify-between gap-4 rounded-2xl border border-[#bae6fd] bg-white p-5 shadow-sm lg:flex-row lg:items-center">
         <div>
           <h2 className="text-lg font-extrabold">Bảng kê khai thuế theo quý</h2>
           <p className="mt-1 text-sm text-[#64748b]">
             Tổng hợp doanh thu từ đơn hàng và lưu hồ sơ nháp nội bộ.
           </p>
         </div>
-        <Field label="Kỳ kê khai">
-          <Select
-            value={period}
-            onChange={(event) => setPeriod(event.target.value)}
-          >
-            {quarterOptions.map((item) => (
-              <option key={item} value={item}>
-                {item.replace("-Q", " · Quý ")}
-              </option>
-            ))}
-          </Select>
-        </Field>
+        <div className="flex flex-wrap items-end gap-3">
+          <Field label="Kỳ kê khai">
+            <Select
+              value={period}
+              onChange={(event) => setPeriod(event.target.value)}
+            >
+              {quarterOptions.map((item) => (
+                <option key={item} value={item}>
+                  {item.replace("-Q", " · Quý ")}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-10 gap-1.5 border-emerald-300 bg-emerald-50 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+              onClick={() => {
+                setTaxPrinterType("Thu");
+                setTaxPrinterOpen(true);
+              }}
+              title="In Sổ theo dõi doanh thu (Mẫu S2-HKD) phục vụ khai thuế quý"
+            >
+              <Printer className="h-4 w-4" />
+              <span>In Sổ Thu (S2)</span>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-10 gap-1.5 border-rose-300 bg-rose-50 text-xs font-bold text-rose-800 hover:bg-rose-100"
+              onClick={() => {
+                setTaxPrinterType("Chi");
+                setTaxPrinterOpen(true);
+              }}
+              title="In Sổ chi tiết chi phí sản xuất kinh doanh (Mẫu S3-HKD)"
+            >
+              <Printer className="h-4 w-4" />
+              <span>In Sổ Chi (S3)</span>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-10 gap-1.5 border-sky-300 bg-sky-50 text-xs font-bold text-sky-800 hover:bg-sky-100"
+              onClick={() => {
+                setTaxPrinterType("Quỹ");
+                setTaxPrinterOpen(true);
+              }}
+              title="In Sổ quỹ tiền mặt (Mẫu S1-HKD)"
+            >
+              <Printer className="h-4 w-4" />
+              <span>Sổ Quỹ (S1)</span>
+            </Button>
+          </div>
+        </div>
       </section>
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Stat label="Doanh thu kỳ" value={money.format(revenue)} />
@@ -5638,6 +5775,16 @@ function TaxView({
           <Empty text="Chưa có hồ sơ kê khai thuế." />
         )}
       </Panel>
+
+      <CashBookPrinterDialog
+        open={taxPrinterOpen}
+        onOpenChange={setTaxPrinterOpen}
+        cashList={data.cash}
+        orders={data.orders}
+        defaultType={taxPrinterType}
+        selectedMonth={selectedMonth}
+        defaultQuarter={period}
+      />
     </div>
   );
 }
