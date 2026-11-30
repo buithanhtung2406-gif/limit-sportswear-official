@@ -22,6 +22,7 @@ import {
   Printer,
   ReceiptText,
   RotateCcw,
+  Send,
   Settings2,
   ShoppingCart,
   Truck,
@@ -29,6 +30,8 @@ import {
   WalletCards,
 } from "lucide-react";
 import { CashBookPrinterDialog } from "@/components/cash-book-printer";
+import { TelegramSettingsDialog } from "@/components/telegram-settings-dialog";
+import { type TelegramSettings } from "@/lib/telegram";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -334,6 +337,7 @@ type StoreSettings = {
   shippingProviders: NamedOption[];
   dashboard: DashboardSettings;
   comboRules?: ComboRule[];
+  telegram?: TelegramSettings;
 };
 type StoreData = {
   monthlyPlatformFees: Record<string, number>;
@@ -970,6 +974,18 @@ export default function KeToan() {
         >
           <FileDown className="size-4" /> Tải bản sao dữ liệu
         </a>
+        <TelegramSettingsDialog
+          settings={data.settings.telegram}
+          post={post}
+          trigger={
+            <button
+              type="button"
+              className="mt-1 flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-semibold text-sky-300 hover:bg-white/5 hover:text-white"
+            >
+              <Send className="size-4 text-sky-400" /> Cấu hình Bot Telegram
+            </button>
+          }
+        />
         <ChangePasswordDialog />
         <a
           href="/api/logout"
@@ -1002,9 +1018,26 @@ export default function KeToan() {
               </p>
             </div>
           </div>
-          <span className="hidden rounded-full bg-[#e0f2fe] px-3 py-1.5 text-xs font-bold text-[#0369a1] sm:block">
-            Đã đồng bộ dashboard
-          </span>
+          <div className="flex items-center gap-2">
+            <TelegramSettingsDialog
+              settings={data.settings.telegram}
+              post={post}
+              trigger={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-8 gap-1.5 border-sky-300 bg-sky-50 text-xs font-bold text-sky-800 hover:bg-sky-100"
+                >
+                  <Send className="h-3.5 w-3.5 text-sky-600" />
+                  <span className="hidden sm:inline">Bot Telegram</span>
+                </Button>
+              }
+            />
+            <span className="hidden rounded-full bg-[#e0f2fe] px-3 py-1.5 text-xs font-bold text-[#0369a1] sm:block">
+              Đã đồng bộ dashboard
+            </span>
+          </div>
         </header>
         <div className="space-y-6 p-5 lg:p-8">
           <MonthControl

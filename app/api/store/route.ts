@@ -7,6 +7,15 @@ import {
 import { mutateJsonState, readJsonState } from "@/lib/d1-json-store";
 import { vietnamProvinceFromAddress } from "@/lib/vietnam-province";
 import { isCashFlowType } from "@/lib/cash-flow";
+import {
+  DEFAULT_TELEGRAM_SETTINGS,
+  formatDailyReportMessage,
+  formatLowStockMessage,
+  formatNewOrderMessage,
+  formatTestMessage,
+  sendTelegramMessage,
+  type TelegramSettings,
+} from "@/lib/telegram";
 
 export const dynamic = "force-dynamic";
 
@@ -316,6 +325,7 @@ type StoreSettings = {
   shippingProviders: NamedOption[];
   dashboard: DashboardSettings;
   comboRules?: ComboRule[];
+  telegram?: TelegramSettings;
 };
 type StoreState = {
   monthlyPlatformFees: Record<string, number>;
@@ -373,6 +383,7 @@ function emptyState(): StoreState {
         stockChart: "table",
       },
       comboRules: structuredClone(DEFAULT_COMBO_RULES),
+      telegram: structuredClone(DEFAULT_TELEGRAM_SETTINGS),
     },
     nextId: 1,
   };
@@ -2072,6 +2083,106 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true });
     }
 
+    if (action === "saveTelegramSettings") {
+      const incoming = (body.telegram || {}) as Record<string, unknown>;
+      const enabled = Boolean(incoming.enabled);
+      const botToken = text(incoming.botToken);
+      const chatId = text(incoming.chatId);
+      const notifyNewOrder = incoming.notifyNewOrder !== false;
+      const notifyLowStock = incoming.notifyLowStock !== false;
+      const lowStockThreshold = Math.max(1, Number(incoming.lowStockThreshold) || 5);
+      const notifyDailySummary = incoming.notifyDailySummary !== false;
+
+      await mutateState((state) => {
+        state.settings.telegram = {
+          enabled,
+          botToken,
+          chatId,
+          notifyNewOrder,
+          notifyLowStock,
+          lowStockThreshold,
+          notifyDailySummary,
+        };
+        addAudit(state, "Cài đặt", 0, "Cập nhật Telegram Bot", `Bật: ${enabled ? "Có" : "Không"} · Chat ID: ${chatId}`);
+      });
+      return NextResponse.json({ ok: true });
+    }
+
+    if (action === "testTelegram") {
+      const incoming = (body.telegram || {}) as Record<string, unknown>;
+      let botToken = text(incoming.botToken);
+      let chatId = text(incoming.chatId);
+
+      if (!botToken || !chatId) {
+        const { data: current } = await readState();
+        botToken = botToken || current.settings.telegram?.botToken || "";
+        chatId = chatId || current.settings.telegram?.chatId || "";
+      }
+
+      if (!botToken || !chatId) {
+        return jsonError("Vui lòng nhập Bot Token và Chat ID để kiểm tra.");
+      }
+
+      const msg = formatTestMessage();
+      const res = await sendTelegramMessage(botToken, chatId, msg);
+      if (!res.ok) {
+        return jsonError(res.description || "Gửi tin nhắn Telegram thất bại.");
+      }
+      return NextResponse.json({ ok: true, message: "Đã gửi tin nhắn thử nghiệm thành công vào Telegram!" });
+    }
+
+    if (action === "sendDailyTelegramReport") {
+      const { data: state } = await readState();
+      const tg = state.settings.telegram;
+      if (!tg?.botToken || !tg?.chatId) {
+        return jsonError("Chưa cấu hình Bot Token hoặc Chat ID Telegram.");
+      }
+
+      const today = nowIso().slice(0, 10);
+      const targetDate = text(body.date) || today;
+
+      const todayOrders = state.orders.filter(
+        (o) => !o.returned && o.orderDate.startsWith(targetDate),
+      );
+      const totalOrders = todayOrders.length;
+      const paidOrders = todayOrders.filter((o) => isPaidOrder(o.paymentStatus)).length;
+      const revenue = todayOrders
+        .filter((o) => isPaidOrder(o.paymentStatus))
+        .reduce((sum, o) => sum + manualOrderRevenue(o), 0);
+
+      const dayCash = state.cash.filter((c) => c.transactionDate.startsWith(targetDate));
+      const expenses = dayCash
+        .filter((c) => c.type === "Chi")
+        .reduce((sum, c) => sum + c.amount, 0);
+
+      const allCash = state.cash;
+      const totalIncome = allCash
+        .filter((c) => c.type === "Thu" || c.type === "Vốn vào" || c.type === "Vay")
+        .reduce((sum, c) => sum + c.amount, 0);
+      const totalExpense = allCash
+        .filter((c) => c.type === "Chi" || c.type === "Rút vốn" || c.type === "Trả nợ")
+        .reduce((sum, c) => sum + c.amount, 0);
+      const cashBalance = totalIncome - totalExpense;
+
+      const parts = targetDate.split("-");
+      const formattedDate = parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : targetDate;
+
+      const msg = formatDailyReportMessage({
+        date: formattedDate,
+        totalOrders,
+        paidOrders,
+        revenue,
+        expenses,
+        cashBalance,
+      });
+
+      const res = await sendTelegramMessage(tg.botToken, tg.chatId, msg);
+      if (!res.ok) {
+        return jsonError(res.description || "Gửi báo cáo qua Telegram thất bại.");
+      }
+      return NextResponse.json({ ok: true, message: `Đã gửi báo cáo ngày ${formattedDate} qua Telegram!` });
+    }
+
     if (action === "saveComboRule") {
       const rawRule = body.rule as Partial<ComboRule> | undefined;
       const sku = text(rawRule?.sku).toUpperCase();
@@ -2280,6 +2391,9 @@ export async function POST(request: Request) {
         discountValue,
       } = values;
       let code = "";
+      let orderForNotification: Order | undefined;
+      let tgSettings: TelegramSettings | undefined;
+      let lowStockItemsToNotify: Array<{ name: string; sku?: string; color?: string; size?: string; stock: number }> = [];
       await mutateState((state) => {
         const items = validatedOrderItems(state, input, values);
         if (
@@ -2395,7 +2509,36 @@ export async function POST(request: Request) {
           "Tạo mới",
           `${order.salesChannel} · ${code} · ${items.length} dòng · ${quantity} sản phẩm · ${totalAmount}`,
         );
+
+        orderForNotification = order;
+        tgSettings = state.settings.telegram;
+        if (tgSettings?.enabled && tgSettings.notifyLowStock) {
+          const threshold = tgSettings.lowStockThreshold || 5;
+          const involvedProductIds = new Set(items.map((it) => it.productId));
+          lowStockItemsToNotify = state.products.filter(
+            (p) => involvedProductIds.has(p.id) && p.stock <= threshold,
+          );
+        }
       });
+
+      if (tgSettings?.enabled && tgSettings.botToken && tgSettings.chatId) {
+        const { botToken, chatId, notifyNewOrder, notifyLowStock } = tgSettings;
+        (async () => {
+          try {
+            if (notifyNewOrder && orderForNotification) {
+              const msg = formatNewOrderMessage(orderForNotification);
+              await sendTelegramMessage(botToken, chatId, msg);
+            }
+            if (notifyLowStock && lowStockItemsToNotify.length > 0) {
+              const stockMsg = formatLowStockMessage(lowStockItemsToNotify);
+              await sendTelegramMessage(botToken, chatId, stockMsg);
+            }
+          } catch (e) {
+            console.error("Failed to send Telegram notification:", e);
+          }
+        })();
+      }
+
       return NextResponse.json({ ok: true, code });
     }
 
