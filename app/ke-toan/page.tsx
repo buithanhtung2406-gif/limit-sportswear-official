@@ -3164,17 +3164,57 @@ function CreateOrderDialog({
     data.products.find((product) => product.sku === selectedSku)?.id ||
     data.catalogRows.find((item) => item.sku === selectedSku)?.id ||
     1;
+  const resolveCartItemPrice = (item: Pick<OrderDraftItem, "productId" | "sku" | "productName">) => {
+    const skuUpper = item.sku.trim().toUpperCase();
+    const sameSkuRows = data.catalogRows.filter(
+      (row) => row.sku.trim().toUpperCase() === skuUpper,
+    );
+    const exact = sameSkuRows.find(
+      (row) =>
+        catalogIdentityKey(row.sku, row.name) ===
+        catalogIdentityKey(item.sku, item.productName),
+    );
+    if (exact) return { price: exact.price, matched: true, error: "" };
+
+    const targetKey = productPriceKey(item.sku, item.productName, rules);
+    const keyMatches = sameSkuRows.filter(
+      (row) => productPriceKey(row.sku, row.name, rules) === targetKey,
+    );
+    if (keyMatches.length === 1) {
+      return { price: keyMatches[0].price, matched: true, error: "" };
+    }
+    if (sameSkuRows.length === 1) {
+      const onlyRow = sameSkuRows[0];
+      if (productPriceKey(onlyRow.sku, onlyRow.name, rules) === targetKey) {
+        return { price: onlyRow.price, matched: true, error: "" };
+      }
+      return {
+        price: 0,
+        matched: false,
+        error: `Không khớp tên "${item.productName}" trong bảng giá (chỉ có "${onlyRow.name}")`,
+      };
+    }
+    if (sameSkuRows.length > 1) {
+      return {
+        price: 0,
+        matched: false,
+        error: `Mã ${skuUpper} có nhiều SP (${sameSkuRows.map((r) => r.name).join(", ")}) — chọn đúng tên để lấy giá`,
+      };
+    }
+    const fallbackProd = data.products.find(
+      (product) => product.id === item.productId && product.sku.toUpperCase() === skuUpper,
+    );
+    if (fallbackProd) {
+      return { price: fallbackProd.salePrice, matched: true, error: "" };
+    }
+    return {
+      price: 0,
+      matched: false,
+      error: `Chưa có giá cho ${skuUpper} · ${item.productName}`,
+    };
+  };
   const cartTotal = items.reduce((sum, item) => {
-    const price =
-      data.catalogRows.find(
-        (row) =>
-          catalogIdentityKey(row.sku, row.name) ===
-          catalogIdentityKey(item.sku, item.productName),
-      )?.price ??
-      data.products.find((product) => product.id === item.productId)
-        ?.salePrice ??
-      0;
-    return sum + price * item.quantity;
+    return sum + resolveCartItemPrice(item).price * item.quantity;
   }, 0);
   const discountAmount =
     discountType === "percent"
@@ -3258,11 +3298,19 @@ function CreateOrderDialog({
     let firstIncomplete: ParsedOrderDraft["items"][number] | null = null;
 
     for (const it of parsed.items) {
-      const matchedChoice = choices.find(
-        (c) =>
-          c.sku.toUpperCase() === it.sku.toUpperCase() &&
-          catalogIdentityKey(c.sku, c.name) === catalogIdentityKey(it.sku, it.productName),
-      ) || choices.find((c) => c.sku.toUpperCase() === it.sku.toUpperCase());
+      const matchedChoice =
+        choices.find(
+          (c) =>
+            c.sku.toUpperCase() === it.sku.toUpperCase() &&
+            catalogIdentityKey(c.sku, c.name) ===
+              catalogIdentityKey(it.sku, it.productName),
+        ) ||
+        choices.find(
+          (c) =>
+            c.sku.toUpperCase() === it.sku.toUpperCase() &&
+            productPriceKey(c.sku, c.name, rules) ===
+              productPriceKey(it.sku, it.productName, rules),
+        );
 
       const canonicalName = matchedChoice?.name || it.productName;
       const canonicalProductId =
@@ -3271,7 +3319,7 @@ function CreateOrderDialog({
         it.productId ||
         1;
 
-      if (it.complete && it.sku && canonicalName && it.color && it.size) {
+      if (it.complete && it.priceMatched && it.sku && canonicalName && it.color && it.size) {
         completeDraftItems.push({
           productId: canonicalProductId,
           sku: it.sku,
@@ -3285,21 +3333,25 @@ function CreateOrderDialog({
       }
     }
 
-    if (completeDraftItems.length > 0) {
-      setItems(completeDraftItems);
-    }
+    setItems(completeDraftItems);
 
     if (firstIncomplete) {
-      if (firstIncomplete.sku && firstIncomplete.productName) {
+      if (firstIncomplete.sku && firstIncomplete.productName && firstIncomplete.priceMatched) {
         setProductSearch(`${firstIncomplete.sku} · ${firstIncomplete.productName}`);
         setProductKey(`${firstIncomplete.sku}|||${firstIncomplete.productName}`);
+      } else {
+        setProductSearch(firstIncomplete.sku || "");
+        setProductKey("");
       }
       if (firstIncomplete.color) setColor(firstIncomplete.color);
       if (firstIncomplete.size) setSize(firstIncomplete.size);
       setItemQuantity(firstIncomplete.quantity || 1);
     }
 
-    if (parsed.missingFields.length === 0) {
+    const hasPriceError = parsed.items.some((it) => !it.priceMatched);
+    if (hasPriceError) {
+      toast.error("Có sản phẩm chưa khớp đúng giá theo tên trong Bảng mã sản phẩm. Vui lòng xem thông báo và sửa trực tiếp!");
+    } else if (parsed.missingFields.length === 0) {
       toast.success("Đã bóc tách đủ thông tin đơn hàng! Kiểm tra nhanh rồi lưu đơn.");
     } else {
       toast.info(`Đã điền tự động thông tin nhận diện được (${parsed.missingFields.length} mục cần bổ sung thêm).`);
@@ -3630,18 +3682,30 @@ function CreateOrderDialog({
               <b className="text-[#0369a1]">{money.format(cartTotal)}</b>
             </div>
             <div className="mt-3 space-y-2">
-              {items.map((item, index) => (
+              {items.map((item, index) => {
+                const priceInfo = resolveCartItemPrice(item);
+                return (
                 <div
                   key={`${item.productId}-${item.color}-${item.size}-${index}`}
-                  className="flex items-center justify-between gap-3 rounded-xl bg-white px-3 py-2 shadow-sm"
+                  className={`flex items-center justify-between gap-3 rounded-xl px-3 py-2 shadow-sm ${
+                    priceInfo.matched ? "bg-white" : "border border-red-200 bg-red-50"
+                  }`}
                 >
                   <div className="min-w-0">
                     <p className="truncate font-bold">
                       {item.sku} · {item.productName}
                     </p>
                     <p className="text-xs text-[#64748b]">
-                      {item.color} · {item.size} · SL {item.quantity}
+                      {item.color} · {item.size} · SL {item.quantity} ·{" "}
+                      <span className="font-semibold text-[#0369a1]">
+                        {money.format(priceInfo.price)}
+                      </span>
                     </p>
+                    {!priceInfo.matched && (
+                      <p className="mt-0.5 text-xs font-semibold text-red-700">
+                        ⚠ {priceInfo.error}
+                      </p>
+                    )}
                   </div>
                   <Button
                     type="button"
@@ -3657,7 +3721,8 @@ function CreateOrderDialog({
                     Xóa
                   </Button>
                 </div>
-              ))}
+                );
+              })}
               {!items.length && (
                 <p className="rounded-xl border border-dashed border-[#7dd3fc] px-3 py-4 text-center text-sm text-[#64748b]">
                   Chưa có sản phẩm. Chọn sản phẩm, màu, size rồi bấm “Thêm sản

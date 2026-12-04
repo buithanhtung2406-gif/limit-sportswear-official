@@ -171,13 +171,15 @@ export function formatOrderDraftPreviewMessage(draft: ParsedOrderDraft): string 
   const itemsText = draft.items.length
     ? draft.items
         .map((it, idx) => {
-          const linePrice = (it.unitPrice * it.quantity).toLocaleString("vi-VN") + " đ";
+          const priceDisplay = it.priceMatched
+            ? `${(it.unitPrice * it.quantity).toLocaleString("vi-VN")} đ`
+            : "❌ Lỗi khớp giá theo tên";
           const details = [
             it.color || "❓Thiếu màu",
             it.size || "❓Thiếu size",
             `SL ${it.quantity}`,
           ].join(" · ");
-          return `  ${idx + 1}. <b>${escapeHtml(it.sku || "❓Thiếu mã")} · ${escapeHtml(it.productName || "Chưa rõ")}</b> (${escapeHtml(details)}) = <b>${linePrice}</b>`;
+          return `  ${idx + 1}. <b>${escapeHtml(it.sku || "❓Thiếu mã")} · ${escapeHtml(it.productName || "Chưa rõ")}</b> (${escapeHtml(details)}) = <b>${escapeHtml(priceDisplay)}</b>`;
         })
         .join("\n")
     : "  <i>❓ Chưa nhận diện được sản phẩm nào</i>";

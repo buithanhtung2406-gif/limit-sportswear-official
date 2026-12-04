@@ -19,6 +19,8 @@ const mockContext = {
     { id: 2, sku: "S003", name: "Áo", price: 190000 },
     { id: 3, sku: "S003", name: "Quần", price: 180000 },
     { id: 4, sku: "S001", name: "Chân váy", price: 170000 },
+    { id: 5, sku: "S001", name: "Ba lỗ", price: 160000 },
+    { id: 6, sku: "S001", name: "Full set", price: 320000 },
   ],
   comboRules: [
     {
@@ -278,5 +280,60 @@ test("parseOrderMessage splits mixed-size components like 'áo S váy M' into se
   assert.equal(draft2.items[1].size, "M");
   assert.deepEqual(draft2.missingFields, []);
 });
+
+test("parseOrderMessage enforces strict price-by-name matching and reports explicit errors when mismatched", () => {
+  const ctxMultiName = {
+    ...mockContext,
+    catalogRows: [
+      ...mockContext.catalogRows,
+      { id: 10, sku: "A01", name: "Áo tay ngắn", price: 180000 },
+      { id: 11, sku: "A01", name: "Áo tay dài", price: 220000 },
+    ],
+  };
+
+  // Exact name match picks exact price
+  const ok = parseOrderMessage(
+    "Chị Lan 0912345678 - 12 Cầu Giấy, Hà Nội - A01 áo tay dài đen M",
+    ctxMultiName,
+  );
+  assert.equal(ok.items[0].productName, "Áo tay dài");
+  assert.equal(ok.items[0].unitPrice, 220000);
+  assert.equal(ok.items[0].priceMatched, true);
+  assert.deepEqual(ok.missingFields, []);
+
+  // Ambiguous / mismatched name for multi-product SKU MUST report error instead of guessing
+  const mismatch = parseOrderMessage(
+    "Chị Lan 0912345678 - 12 Cầu Giấy, Hà Nội - A01 đen M",
+    ctxMultiName,
+  );
+  assert.equal(mismatch.items[0].priceMatched, false);
+  assert.equal(mismatch.items[0].unitPrice, 0);
+  assert.ok(mismatch.missingFields.some((f) => f.includes("Không khớp giá")));
+
+  // Missing retail price (when SKU only has Full set in catalogRows) MUST report error instead of charging Full set price
+  const onlySetCtx = {
+    ...mockContext,
+    catalogRows: [{ id: 20, sku: "S009", name: "Full set", price: 400000 }],
+    comboRules: [
+      {
+        sku: "S009",
+        name: "SET S009",
+        fullSetLabel: "Full set",
+        components: [
+          { name: "Áo", key: "ao", deductInFullSet: true, keywords: ["ao"] },
+          { name: "Quần", key: "quan", deductInFullSet: true, keywords: ["quan"] },
+        ],
+      },
+    ],
+  };
+  const missingRetail = parseOrderMessage(
+    "Chị Lan 0912345678 - 12 Cầu Giấy, Hà Nội - S009 đen áo S quần M",
+    onlySetCtx,
+  );
+  assert.equal(missingRetail.items[0].priceMatched, false);
+  assert.equal(missingRetail.items[0].unitPrice, 0);
+  assert.ok(missingRetail.missingFields.some((f) => f.includes("Không tìm thấy giá riêng")));
+});
+
 
 

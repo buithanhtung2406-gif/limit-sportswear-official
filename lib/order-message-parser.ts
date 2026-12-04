@@ -58,6 +58,8 @@ export type ParsedOrderItemDraft = {
   size: string;
   quantity: number;
   unitPrice: number;
+  priceMatched: boolean;
+  priceError?: string;
   rawFragment: string;
   complete: boolean;
   missing: string[];
@@ -542,8 +544,9 @@ function getComponentDefinitions(
   sku: string,
   context: ParserContext,
 ): Array<{ name: string; keywords: string[] }> {
+  const upperSku = sku.toUpperCase();
   const rules = context.comboRules || [];
-  const rule = rules.find((r) => r.sku.toUpperCase() === sku.toUpperCase());
+  const rule = rules.find((r) => r.sku.toUpperCase() === upperSku);
   const defs: Array<{ name: string; keywords: string[] }> = [];
 
   if (rule) {
@@ -557,6 +560,22 @@ function getComponentDefinitions(
     }
   }
 
+  // Register exact SKU-specific catalog item names (longest first) before generic
+  // fallbacks so e.g. "Áo tay dài" takes precedence over generic "Áo".
+  const existingKeywords = new Set(defs.flatMap((d) => d.keywords));
+  const skuCatalogRows = (context.catalogRows || [])
+    .filter((c) => c.sku.toUpperCase() === upperSku)
+    .sort((a, b) => b.name.length - a.name.length);
+  for (const row of skuCatalogRows) {
+    const normName = normalizeTextVi(row.name);
+    if (!normName) continue;
+    if (/\b(full\s*set|fullset|ca bo|nguyen bo)\b/.test(normName)) continue;
+    if (!existingKeywords.has(normName)) {
+      defs.push({ name: row.name, keywords: [normName] });
+      existingKeywords.add(normName);
+    }
+  }
+
   const fallbacks: Array<{ name: string; keywords: string[] }> = [
     { name: "Ba lỗ", keywords: ["ao ba lo", "ba lo"] },
     { name: "Chân váy", keywords: ["chan vay", "vay"] },
@@ -565,7 +584,6 @@ function getComponentDefinitions(
     { name: "Quần", keywords: ["quan"] },
   ];
 
-  const existingKeywords = new Set(defs.flatMap((d) => d.keywords));
   for (const fb of fallbacks) {
     const unusedKws = fb.keywords.filter((kw) => !existingKeywords.has(kw));
     if (unusedKws.length > 0) {
@@ -629,28 +647,191 @@ function findComponentMentions(
   return nonOverlapping;
 }
 
+function parserIdentityKey(skuValue: unknown, nameValue: unknown): string {
+  const sku = String(skuValue ?? "").trim().toUpperCase();
+  const name = normalizeTextVi(nameValue).replace(/[^a-z0-9]+/g, " ").trim();
+  return `${sku}:${name}`;
+}
+
+function parserProductPriceKey(
+  skuValue: unknown,
+  nameValue: unknown,
+  comboRules?: ParserComboRule[],
+): string {
+  const [sku, name] = parserIdentityKey(skuValue, nameValue).split(":");
+  const rules = comboRules || [];
+  const currentRule = rules.find(
+    (r) => r.sku.trim().toUpperCase() === sku,
+  );
+  if (currentRule) {
+    const isFullSet =
+      !name ||
+      name.includes("full set") ||
+      (name.includes("set") &&
+        !currentRule.components.some((c) => {
+          const compNorm = normalizeTextVi(c.name).replace(/[^a-z0-9]+/g, " ").trim();
+          return compNorm && name.includes(compNorm);
+        }));
+    if (isFullSet) return `${currentRule.sku}:full-set`;
+    for (const comp of currentRule.components) {
+      const compNorm = normalizeTextVi(comp.name).replace(/[^a-z0-9]+/g, " ").trim();
+      if (compNorm && name.includes(compNorm)) return `${currentRule.sku}:${comp.key}`;
+      for (const kw of comp.keywords || []) {
+        const kwNorm = normalizeTextVi(kw).replace(/[^a-z0-9]+/g, " ").trim();
+        if (kwNorm && name.includes(kwNorm)) return `${currentRule.sku}:${comp.key}`;
+      }
+    }
+  }
+  if (sku === "S001") {
+    if (name.includes("full set") || name.includes("set ba lo")) return "S001:full-set";
+    if (name.includes("chan vay") || name === "vay") return "S001:chan-vay";
+    if (name.includes("ba lo") || name.includes("ao")) return "S001:ao";
+  }
+  if (sku === "S002") {
+    if (name.includes("full set") || name.includes("set yoga")) return "S002:full-set";
+    if (name.includes("bra")) return "S002:bra";
+    if (name.includes("quan")) return "S002:quan";
+    if (name.includes("ao")) return "S002:ao";
+  }
+  if (sku === "S003") {
+    if (name.includes("full set") || name.includes("set")) return "S003:full-set";
+    if (name.includes("quan")) return "S003:quan";
+    if (name.includes("ao")) return "S003:ao";
+  }
+  return `${sku}:${name}`;
+}
+
 function lookupProductAndPrice(
   sku: string,
   productName: string,
   context: ParserContext,
-): { productId: number; unitPrice: number } {
+  hasExplicitRetailComponent = false,
+): {
+  productId: number;
+  canonicalName: string;
+  unitPrice: number;
+  priceMatched: boolean;
+  priceError?: string;
+} {
+  const upperSku = sku.trim().toUpperCase();
   const productObj =
-    context.products.find((p) => p.sku.toUpperCase() === sku) ||
+    context.products.find((p) => p.sku.toUpperCase() === upperSku) ||
     context.products[0];
   const productId =
     productObj?.id ||
-    context.catalogRows.find((c) => c.sku.toUpperCase() === sku)?.id ||
+    context.catalogRows.find((c) => c.sku.toUpperCase() === upperSku)?.id ||
     1;
 
-  const priceMatch =
-    context.catalogRows.find(
-      (c) =>
-        c.sku.toUpperCase() === sku &&
-        normalizeTextVi(c.name) === normalizeTextVi(productName),
-    ) || context.catalogRows.find((c) => c.sku.toUpperCase() === sku);
+  if (!upperSku) {
+    return {
+      productId,
+      canonicalName: productName,
+      unitPrice: 0,
+      priceMatched: false,
+      priceError: "Thiếu mã sản phẩm (SKU) để dò giá theo tên.",
+    };
+  }
 
-  const unitPrice = priceMatch?.price ?? productObj?.salePrice ?? 0;
-  return { productId, unitPrice };
+  const sameSkuRows = context.catalogRows.filter(
+    (c) => c.sku.toUpperCase() === upperSku,
+  );
+
+  // 1. Exact identity match (SKU + exact normalized product name)
+  if (productName) {
+    const targetIdKey = parserIdentityKey(upperSku, productName);
+    const exactMatch = sameSkuRows.find(
+      (c) => parserIdentityKey(c.sku, c.name) === targetIdKey,
+    );
+    if (exactMatch) {
+      return {
+        productId,
+        canonicalName: exactMatch.name,
+        unitPrice: exactMatch.price,
+        priceMatched: true,
+      };
+    }
+
+    // 2. Semantic price key match (e.g. "Áo" -> "Áo S003" or "Áo ba lỗ" via comboRules)
+    const targetPriceKey = parserProductPriceKey(
+      upperSku,
+      productName,
+      context.comboRules,
+    );
+    const keyMatches = sameSkuRows.filter(
+      (c) =>
+        parserProductPriceKey(c.sku, c.name, context.comboRules) ===
+        targetPriceKey,
+    );
+    if (keyMatches.length === 1) {
+      return {
+        productId,
+        canonicalName: keyMatches[0].name,
+        unitPrice: keyMatches[0].price,
+        priceMatched: true,
+      };
+    }
+    if (keyMatches.length > 1) {
+      return {
+        productId,
+        canonicalName: productName,
+        unitPrice: 0,
+        priceMatched: false,
+        priceError: `Mã ${upperSku} có nhiều tên trùng nhóm (${keyMatches.map((m) => m.name).join(", ")}). Hãy sửa lại đúng tên sản phẩm để lấy giá.`,
+      };
+    }
+  }
+
+  // 3. Single catalog row for this SKU (only valid if user didn't ask for a mismatched retail component)
+  if (sameSkuRows.length === 1) {
+    const onlyRow = sameSkuRows[0];
+    if (!hasExplicitRetailComponent) {
+      return {
+        productId,
+        canonicalName: onlyRow.name,
+        unitPrice: onlyRow.price,
+        priceMatched: true,
+      };
+    }
+    return {
+      productId,
+      canonicalName: productName,
+      unitPrice: 0,
+      priceMatched: false,
+      priceError: `Không tìm thấy giá riêng cho "${upperSku} · ${productName}" trong Bảng mã sản phẩm (hiện chỉ có "${onlyRow.name}").`,
+    };
+  }
+
+  // 4. Multiple catalog rows for SKU, none matched the parsed product name
+  if (sameSkuRows.length > 1) {
+    return {
+      productId,
+      canonicalName: productName,
+      unitPrice: 0,
+      priceMatched: false,
+      priceError: `Không khớp giá cho "${upperSku}${productName ? ` · ${productName}` : ""}" theo tên trong Bảng mã sản phẩm (đang có: ${sameSkuRows.map((r) => r.name).join(", ")}).`,
+    };
+  }
+
+  // 5. Fallback to products table ONLY if SKU matches directly and no retail split was requested
+  const exactProd = context.products.find(
+    (p) => p.sku.toUpperCase() === upperSku,
+  );
+  if (exactProd && !hasExplicitRetailComponent) {
+    return {
+      productId: exactProd.id,
+      canonicalName: productName || exactProd.name,
+      unitPrice: exactProd.salePrice,
+      priceMatched: true,
+    };
+  }
+
+  return {
+    productId,
+    canonicalName: productName,
+    unitPrice: 0,
+    priceMatched: false,
+    priceError: `Chưa có giá cho "${upperSku}${productName ? ` · ${productName}` : ""}" trong Bảng mã sản phẩm.`,
+  };
 }
 
 function detectProductInSegment(
@@ -665,6 +846,8 @@ function detectProductInSegment(
   productName: string;
   productId: number;
   unitPrice: number;
+  priceMatched: boolean;
+  priceError?: string;
   matched: boolean;
   hasExplicitProductCue: boolean;
   hasExplicitComponentOrSet: boolean;
@@ -710,23 +893,25 @@ function detectProductInSegment(
   let productName = "";
   let hasExplicitKeyword = false;
   let hasExplicitComponentOrSet = false;
+  let hasExplicitRetailComponent = false;
 
   const mentions = findComponentMentions(norm, resolvedSku, context);
   if (mentions.length > 0) {
     productName = mentions[0].canonicalName;
     hasExplicitKeyword = true;
     hasExplicitComponentOrSet = true;
+    hasExplicitRetailComponent = true;
   } else if (/\b(full\s*set|fullset|ca bo|nguyen bo|bo|set)\b/.test(norm)) {
     productName = rule?.fullSetLabel || "Full set";
     hasExplicitKeyword = true;
     hasExplicitComponentOrSet = true;
   }
 
-  // Try matching exact catalog name for that SKU
+  // Try matching exact catalog name for that SKU (longest name first)
   if (resolvedSku && !productName) {
-    const catForSku = context.catalogRows.filter(
-      (r) => r.sku.toUpperCase() === resolvedSku,
-    );
+    const catForSku = context.catalogRows
+      .filter((r) => r.sku.toUpperCase() === resolvedSku)
+      .sort((a, b) => b.name.length - a.name.length);
     for (const c of catForSku) {
       if (norm.includes(normalizeTextVi(c.name))) {
         productName = c.name;
@@ -736,13 +921,20 @@ function detectProductInSegment(
       }
     }
     if (!productName && rawSku) {
-      if (catForSku.length > 0) {
+      if (catForSku.length === 1) {
+        productName = catForSku[0].name;
+      } else if (catForSku.length > 1) {
         const full = catForSku.find((c) =>
           normalizeTextVi(c.name).includes("full"),
         );
-        productName = full?.name || catForSku[0].name;
-      } else {
-        productName = "Full set";
+        if (full) {
+          productName = full.name;
+        } else if (rule) {
+          productName = rule.fullSetLabel || "Full set";
+        }
+        // If >1 catalog rows and none is "Full set" / comboRule, leave productName="" so lookupProductAndPrice reports an error!
+      } else if (rule) {
+        productName = rule.fullSetLabel || "Full set";
       }
     }
   }
@@ -755,18 +947,22 @@ function detectProductInSegment(
           : "")
       : "";
 
-  const { productId, unitPrice } = lookupProductAndPrice(
-    finalSku,
-    productName,
-    context,
-  );
+  const { productId, canonicalName, unitPrice, priceMatched, priceError } =
+    lookupProductAndPrice(
+      finalSku,
+      productName,
+      context,
+      hasExplicitRetailComponent,
+    );
 
   return {
     rawSku,
     sku: finalSku,
-    productName,
+    productName: canonicalName || productName,
     productId,
     unitPrice,
+    priceMatched,
+    priceError,
     matched: Boolean(rawSku || hasExplicitKeyword),
     hasExplicitProductCue: Boolean(rawSku || hasExplicitKeyword),
     hasExplicitComponentOrSet,
@@ -1194,26 +1390,32 @@ export function parseOrderMessage(
         const compSize = detectSizeInSegment(subChunk, knownSkus, false);
         const compColor = detectColorInSegment(subChunk, palette) || segmentColor;
         const compQty = detectQuantityInSegment(subChunk, knownSkus);
-        const { productId, unitPrice } = lookupProductAndPrice(
-          prod.sku,
-          compName,
-          context,
-        );
+        const {
+          productId,
+          canonicalName,
+          unitPrice,
+          priceMatched,
+          priceError,
+        } = lookupProductAndPrice(prod.sku, compName, context, true);
 
+        const finalCompName = canonicalName || compName;
         const missing: string[] = [];
         if (!prod.sku) missing.push("Mã SKU");
-        if (!compName) missing.push("Loại SP");
+        if (!finalCompName) missing.push("Loại SP");
         if (!compColor) missing.push("Màu");
         if (!compSize) missing.push("Size");
+        if (!priceMatched && priceError) missing.push(priceError);
 
         items.push({
           productId,
           sku: prod.sku,
-          productName: compName,
+          productName: finalCompName,
           color: compColor,
           size: compSize,
           quantity: compQty,
           unitPrice,
+          priceMatched,
+          priceError,
           rawFragment: subChunk,
           complete: missing.length === 0,
           missing,
@@ -1228,6 +1430,7 @@ export function parseOrderMessage(
     if (!prod.productName) missing.push("Loại SP");
     if (!segmentColor) missing.push("Màu");
     if (!segmentSize) missing.push("Size");
+    if (!prod.priceMatched && prod.priceError) missing.push(prod.priceError);
 
     items.push({
       productId: prod.productId,
@@ -1237,6 +1440,8 @@ export function parseOrderMessage(
       size: segmentSize,
       quantity,
       unitPrice: prod.unitPrice,
+      priceMatched: prod.priceMatched,
+      priceError: prod.priceError,
       rawFragment: seg,
       complete: missing.length === 0,
       missing,
@@ -1292,6 +1497,7 @@ export function parseOrderMessage(
       if (!it.productName) missing.push("Loại SP");
       if (!it.color) missing.push("Màu");
       if (!it.size) missing.push("Size");
+      if (!it.priceMatched && it.priceError) missing.push(it.priceError);
       it.missing = missing;
       it.complete = missing.length === 0;
     }
