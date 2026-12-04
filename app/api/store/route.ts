@@ -9,13 +9,21 @@ import { vietnamProvinceFromAddress } from "@/lib/vietnam-province";
 import { isCashFlowType } from "@/lib/cash-flow";
 import {
   DEFAULT_TELEGRAM_SETTINGS,
+  answerTelegramCallback,
+  editTelegramMessage,
   formatDailyReportMessage,
   formatLowStockMessage,
   formatNewOrderMessage,
+  formatOrderDraftPreviewMessage,
   formatTestMessage,
+  getTelegramWebhookInfo,
   sendTelegramMessage,
+  sendTelegramMessageWithButtons,
+  setTelegramWebhook,
+  type TelegramPendingOrder,
   type TelegramSettings,
 } from "@/lib/telegram";
+import { parseOrderMessage } from "@/lib/order-message-parser";
 
 export const dynamic = "force-dynamic";
 
@@ -341,6 +349,7 @@ type StoreState = {
   spxRows: SpxRow[];
   inventoryRows: InventoryRow[];
   catalogRows: CatalogRow[];
+  pendingTelegramOrders?: TelegramPendingOrder[];
   settings: StoreSettings;
   nextId: number;
 };
@@ -364,6 +373,7 @@ function emptyState(): StoreState {
     spxRows: [],
     inventoryRows: [],
     catalogRows: [],
+    pendingTelegramOrders: [],
     settings: {
       orderChannels: [
         { id: "shopee", name: "Shopee" },
@@ -414,6 +424,7 @@ function normalizeState(state: StoreState) {
   state.spxRows ||= [];
   state.inventoryRows ||= [];
   state.catalogRows ||= [];
+  state.pendingTelegramOrders ||= [];
   state.settings ||= {
     orderChannels: [],
     shippingProviders: [],
@@ -1673,6 +1684,505 @@ function summarizeShopee(rows: ShopeeRow[]) {
 const canceledShopee = (order: ShopeeOrderSummary) =>
   inactiveShopeeStatus(order.status);
 
+function todayInVietnam() {
+  const parts = new Intl.DateTimeFormat("en", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const y = parts.find((p) => p.type === "year")?.value;
+  const m = parts.find((p) => p.type === "month")?.value;
+  const d = parts.find((p) => p.type === "day")?.value;
+  return y && m && d ? `${y}-${m}-${d}` : nowIso().slice(0, 10);
+}
+
+function safeSecretEqual(left: string, right: string) {
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
+  if (a.length !== b.length || a.length === 0) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
+function generateWebhookSecret() {
+  const bytes = crypto.getRandomValues(new Uint8Array(18));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function buildDailyReportMessageForState(state: StoreState, targetDate: string) {
+  const todayOrders = state.orders.filter(
+    (o) => !o.returned && o.orderDate.startsWith(targetDate),
+  );
+  const totalOrders = todayOrders.length;
+  const paidOrders = todayOrders.filter((o) => isPaidOrder(o.paymentStatus)).length;
+  const revenue = todayOrders
+    .filter((o) => isPaidOrder(o.paymentStatus))
+    .reduce((sum, o) => sum + manualOrderRevenue(o), 0);
+
+  const dayCash = state.cash.filter((c) => c.transactionDate.startsWith(targetDate));
+  const expenses = dayCash
+    .filter((c) => c.type === "Chi")
+    .reduce((sum, c) => sum + c.amount, 0);
+
+  const allCash = state.cash;
+  const totalIncome = allCash
+    .filter((c) => c.type === "Thu" || c.type === "Vốn vào" || c.type === "Vay")
+    .reduce((sum, c) => sum + c.amount, 0);
+  const totalExpense = allCash
+    .filter((c) => c.type === "Chi" || c.type === "Rút vốn" || c.type === "Trả nợ")
+    .reduce((sum, c) => sum + c.amount, 0);
+  const cashBalance = totalIncome - totalExpense;
+
+  const parts = targetDate.split("-");
+  const formattedDate = parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : targetDate;
+
+  return {
+    formattedDate,
+    msg: formatDailyReportMessage({
+      date: formattedDate,
+      totalOrders,
+      paidOrders,
+      revenue,
+      expenses,
+      cashBalance,
+    }),
+  };
+}
+
+function insertManualOrderInState(state: StoreState, input: OrderInput) {
+  const values = validatedOrderInput(input);
+  const {
+    surcharge,
+    shippingFee,
+    phone,
+    address,
+    shippingProvider,
+    shippingNote,
+    trackingCode,
+    paymentMethod,
+    discountType,
+    discountValue,
+  } = values;
+  const items = validatedOrderItems(state, input, values);
+  if (
+    !state.settings.shippingProviders.some(
+      (provider) => provider.name === shippingProvider,
+    )
+  )
+    throw new Error(
+      "Đơn vị vận chuyển không còn tồn tại. Hãy tải lại trang và chọn lại.",
+    );
+  const orderDate = text(input.orderDate) || todayInVietnam();
+  const id = state.nextId++;
+  const subtotal = items.reduce((sum, item) => sum + item.lineTotal, 0);
+  const discountAmount = calculateOrderDiscount(
+    subtotal,
+    discountType,
+    discountValue,
+  );
+  const quantity = items.reduce((sum, item) => sum + item.quantity, 0);
+  const totalAmount = subtotal - discountAmount + surcharge + shippingFee;
+  const first = items[0];
+  const code = `LS${orderDate.slice(2, 10).replaceAll("-", "")}-${String(id).slice(-4)}`;
+  const paymentStatus = input.paymentStatus || "Chưa thanh toán";
+  const deliveryStatus = input.deliveryStatus || "Chờ lấy hàng";
+  const order: Order = {
+    id,
+    code,
+    customerName: input.customerName!.trim(),
+    phone,
+    address,
+    salesChannel: input.salesChannel || "Tại cửa hàng",
+    shippingProvider,
+    shippingNote,
+    trackingCode,
+    shippingFee,
+    deliveryStatus,
+    paymentStatus,
+    paymentMethod,
+    orderDate,
+    subtotal,
+    discountType,
+    discountValue,
+    discountAmount,
+    surcharge,
+    totalAmount,
+    productId: first.productId,
+    productName: first.productName,
+    color: first.color,
+    size: first.size,
+    quantity,
+    items,
+    reconciliationStatus: isPaidOrder(paymentStatus) ? "Đã khớp" : "Chưa xử lý",
+    returned: 0,
+    stockDeducted: false,
+  };
+  state.orders.unshift(order);
+  setManualOrderStock(state, order, deliveryUsesStock(deliveryStatus));
+  const shipmentSku = [...new Set(items.map((item) => item.sku))].join(", ");
+  state.spxRows.unshift(
+    spxRow(
+      {
+        createDate: `${orderDate}T12:00`,
+        trackingCode: trackingCode || code,
+        status: order.deliveryStatus,
+        sku: shipmentSku,
+        color: items.length === 1 ? first.color : "",
+        size: items.length === 1 ? first.size : "",
+        province: address,
+        recipient: order.customerName,
+        provider: shippingProvider,
+        shippingNote,
+        sourceOrderCode: code,
+        orderValue: totalAmount - shippingFee,
+        codAmount: paymentMethod === "COD" ? totalAmount - shippingFee : 0,
+        shippingFee,
+      },
+      state.nextId++,
+    ),
+  );
+  state.reconciliations.unshift({
+    id: state.nextId++,
+    orderId: id,
+    orderCode: code,
+    customerName: order.customerName,
+    status: order.reconciliationStatus,
+    discrepancyType: isPaidOrder(paymentStatus) ? "Khớp đủ" : "Chờ tiền về",
+    expectedAmount: totalAmount,
+    actualAmount: isPaidOrder(paymentStatus) ? totalAmount : 0,
+    note: "",
+    resolvedAt: isPaidOrder(paymentStatus) ? orderDate : undefined,
+  });
+  if (isPaidOrder(paymentStatus))
+    state.cash.unshift({
+      id: state.nextId++,
+      type: "Thu",
+      category: "Tiền bán hàng",
+      amount: totalAmount - shippingFee,
+      partner: order.customerName,
+      reference: code,
+      note: "Tự động từ đơn hàng",
+      transactionDate: orderDate,
+    });
+  addAudit(
+    state,
+    "Đơn hàng",
+    id,
+    "Tạo mới",
+    `${order.salesChannel} · ${code} · ${items.length} dòng · ${quantity} sản phẩm · ${totalAmount}`,
+  );
+
+  const tgSettings = state.settings.telegram;
+  const threshold = tgSettings?.lowStockThreshold || 5;
+  const involvedProductIds = new Set(items.map((it) => it.productId));
+  const lowStockItemsToNotify =
+    tgSettings?.enabled && tgSettings.notifyLowStock
+      ? state.products.filter(
+          (p) => involvedProductIds.has(p.id) && p.stock <= threshold,
+        )
+      : [];
+
+  return { order, code, lowStockItemsToNotify, tgSettings };
+}
+
+function dispatchOrderTelegramAlerts(
+  tgSettings: TelegramSettings | undefined,
+  order: Order | undefined,
+  lowStockItemsToNotify: Array<{ name: string; sku?: string; color?: string; size?: string; stock: number }>,
+  options?: { skipNewOrder?: boolean },
+) {
+  if (!tgSettings?.enabled || !tgSettings.botToken || !tgSettings.chatId) return;
+  const { botToken, chatId, notifyNewOrder, notifyLowStock } = tgSettings;
+  (async () => {
+    try {
+      if (!options?.skipNewOrder && notifyNewOrder && order) {
+        const msg = formatNewOrderMessage(order);
+        await sendTelegramMessage(botToken, chatId, msg);
+      }
+      if (notifyLowStock && lowStockItemsToNotify.length > 0) {
+        const stockMsg = formatLowStockMessage(lowStockItemsToNotify);
+        await sendTelegramMessage(botToken, chatId, stockMsg);
+      }
+    } catch (e) {
+      console.error("Failed to send Telegram notification:", e);
+    }
+  })();
+}
+
+type TelegramUpdatePayload = {
+  message?: {
+    message_id?: number;
+    text?: string;
+    from?: { is_bot?: boolean };
+    chat?: { id?: number | string };
+    reply_to_message?: { message_id?: number };
+  };
+  callback_query?: {
+    id: string;
+    data?: string;
+    message?: { message_id?: number; chat?: { id?: number | string } };
+  };
+};
+
+async function handleTelegramWebhookRequest(request: Request) {
+  const { data: state } = await readState();
+  const tg = state.settings.telegram;
+  if (!tg?.enabled || !tg.botToken || !tg.chatId || !tg.webhookSecret) {
+    return NextResponse.json({ ok: false, error: "Webhook chưa được kích hoạt." }, { status: 403 });
+  }
+
+  const secretHeader = request.headers.get("x-telegram-bot-api-secret-token") || "";
+  if (!safeSecretEqual(secretHeader, tg.webhookSecret)) {
+    return NextResponse.json({ ok: false, error: "Secret token không hợp lệ." }, { status: 401 });
+  }
+
+  let update: TelegramUpdatePayload;
+  try {
+    update = (await request.json()) as TelegramUpdatePayload;
+  } catch {
+    return NextResponse.json({ ok: false }, { status: 400 });
+  }
+
+  const authorizedChatId = tg.chatId.trim();
+
+  // 1. Handle inline button clicks (Confirm / Cancel)
+  if (update.callback_query) {
+    const cq = update.callback_query;
+    const chatId = String(cq.message?.chat?.id ?? "");
+    if (chatId !== authorizedChatId) {
+      return NextResponse.json({ ok: true });
+    }
+    await answerTelegramCallback(tg.botToken, cq.id);
+
+    const dataStr = String(cq.data || "");
+    const messageId = cq.message?.message_id;
+
+    if (dataStr.startsWith("cancel:")) {
+      const draftId = dataStr.slice("cancel:".length);
+      await mutateState((s) => {
+        s.pendingTelegramOrders = (s.pendingTelegramOrders || []).filter(
+          (d) => d.id !== draftId,
+        );
+      });
+      if (messageId) {
+        await editTelegramMessage(
+          tg.botToken,
+          authorizedChatId,
+          messageId,
+          "❌ <b>Đã hủy bản nháp đơn hàng.</b>",
+        );
+      }
+      return NextResponse.json({ ok: true });
+    }
+
+    if (dataStr.startsWith("confirm:")) {
+      const draftId = dataStr.slice("confirm:".length);
+      let createdOrder: Order | undefined;
+      let createdCode = "";
+      let lowStock: Product[] = [];
+      let errorMsg = "";
+      let draftFound = true;
+
+      try {
+        await mutateState((s) => {
+          const pending = s.pendingTelegramOrders || [];
+          const entry = pending.find((d) => d.id === draftId);
+          if (!entry) {
+            draftFound = false;
+            return;
+          }
+          const d = entry.draft;
+          if (!d.items.length) {
+            throw new Error("Đơn chưa có sản phẩm hợp lệ.");
+          }
+          const first = d.items[0];
+          const result = insertManualOrderInState(s, {
+            customerName: d.customerName,
+            phone: d.phone,
+            address: d.address,
+            salesChannel: d.salesChannel,
+            shippingProvider: d.shippingProvider,
+            shippingFee: d.shippingFee,
+            shippingNote: d.shippingNote,
+            trackingCode: d.trackingCode,
+            paymentMethod: d.paymentMethod,
+            paymentStatus: d.paymentStatus,
+            deliveryStatus: d.deliveryStatus,
+            orderDate: todayInVietnam(),
+            productId: first.productId,
+            sku: first.sku,
+            productName: first.productName,
+            color: first.color,
+            size: first.size,
+            quantity: first.quantity,
+            items: d.items.map((it) => ({
+              productId: it.productId,
+              sku: it.sku,
+              productName: it.productName,
+              color: it.color,
+              size: it.size,
+              quantity: it.quantity,
+            })),
+          });
+          createdOrder = result.order;
+          createdCode = result.code;
+          lowStock = result.lowStockItemsToNotify;
+          s.pendingTelegramOrders = pending.filter((p) => p.id !== draftId);
+        });
+      } catch (err) {
+        errorMsg = err instanceof Error ? err.message : "Không thể tạo đơn hàng.";
+      }
+
+      if (!draftFound) {
+        if (messageId) {
+          await editTelegramMessage(
+            tg.botToken,
+            authorizedChatId,
+            messageId,
+            "⚠️ <b>Bản nháp đơn hàng này đã được xử lý hoặc không còn tồn tại.</b>",
+          );
+        }
+        return NextResponse.json({ ok: true });
+      }
+
+      if (errorMsg) {
+        await sendTelegramMessage(
+          tg.botToken,
+          authorizedChatId,
+          `❌ <b>Không thể lên đơn:</b> ${errorMsg}\n👉 <i>Bạn có thể chỉnh sửa và gửi lại tin nhắn hoặc nhập trực tiếp trên web.</i>`,
+        );
+        return NextResponse.json({ ok: true });
+      }
+
+      if (createdOrder && messageId) {
+        const itemsSummary = createdOrder.items
+          .map((it) => `  • ${it.sku} · ${it.productName} (${it.color} · ${it.size}) x${it.quantity}`)
+          .join("\n");
+        await editTelegramMessage(
+          tg.botToken,
+          authorizedChatId,
+          messageId,
+          [
+            `✅ <b>ĐÃ LÊN ĐƠN THÀNH CÔNG #${createdCode}</b>`,
+            `━━━━━━━━━━━━━━━━━━`,
+            `👤 <b>Khách hàng:</b> ${createdOrder.customerName} (${createdOrder.phone})`,
+            `📍 <b>Địa chỉ:</b> ${createdOrder.address}`,
+            `📦 <b>Sản phẩm:</b>\n${itemsSummary}`,
+            `💵 <b>Tổng tiền:</b> <b>${createdOrder.totalAmount.toLocaleString("vi-VN")} đ</b> (${createdOrder.paymentMethod} · ${createdOrder.paymentStatus})`,
+            `🚚 <b>Vận chuyển:</b> ${createdOrder.shippingProvider} · ${createdOrder.deliveryStatus}`,
+            `<i>Đã đồng bộ vào sổ đơn hàng & vận chuyển trên Web!</i>`,
+          ].join("\n"),
+        );
+        dispatchOrderTelegramAlerts(tg, createdOrder, lowStock, { skipNewOrder: true });
+      }
+      return NextResponse.json({ ok: true });
+    }
+
+    return NextResponse.json({ ok: true });
+  }
+
+  // 2. Handle incoming text messages
+  if (update.message && !update.message.from?.is_bot && update.message.text) {
+    const msg = update.message;
+    const chatId = String(msg.chat?.id ?? "");
+    if (chatId !== authorizedChatId) {
+      return NextResponse.json({ ok: true });
+    }
+
+    const rawInput = msg.text!.trim();
+    if (!rawInput) return NextResponse.json({ ok: true });
+
+    if (/^\/(start|help)(?:@\S+)?$/i.test(rawInput)) {
+      await sendTelegramMessage(
+        tg.botToken,
+        authorizedChatId,
+        [
+          `🤖 <b>TRỢ LÝ LÊN ĐƠN LIMIT SPORTSWEAR</b>`,
+          `━━━━━━━━━━━━━━━━━━`,
+          `Bạn có thể copy tin nhắn báo đơn từ Zalo rồi gửi thẳng vào đây, Bot sẽ tự bóc tách để bạn bấm nút xác nhận lên đơn:`,
+          ``,
+          `<b>Ví dụ mẫu tin nhắn:</b>`,
+          `<code>Chị Lan 0912345678 - 12 Cầu Giấy, Hà Nội - 1 full set S003 đen size L - ship 30k COD</code>`,
+          ``,
+          `• Gõ <code>/baocao</code> để xem nhanh doanh thu hôm nay.`,
+        ].join("\n"),
+      );
+      return NextResponse.json({ ok: true });
+    }
+
+    if (/^\/(baocao|report)(?:@\S+)?$/i.test(rawInput)) {
+      const { msg: reportMsg } = buildDailyReportMessageForState(state, todayInVietnam());
+      await sendTelegramMessage(tg.botToken, authorizedChatId, reportMsg);
+      return NextResponse.json({ ok: true });
+    }
+
+    // Parse message as order (append to previous draft if user replied to bot's preview)
+    const replyToId = msg.reply_to_message?.message_id;
+    let combinedText = rawInput;
+    let draftId = "";
+
+    await mutateState((s) => {
+      s.pendingTelegramOrders ||= [];
+      const existing = replyToId
+        ? s.pendingTelegramOrders.find((d) => d.botMessageId === replyToId)
+        : undefined;
+      if (existing) {
+        combinedText = `${existing.rawText}\n${rawInput}`;
+        draftId = existing.id;
+      } else {
+        draftId = `tg${s.nextId++}`;
+      }
+    });
+
+    const parsed = parseOrderMessage(combinedText, {
+      products: state.products,
+      inventoryRows: state.inventoryRows,
+      catalogRows: state.catalogRows,
+      comboRules: state.settings.comboRules,
+      orderChannels: state.settings.orderChannels,
+      shippingProviders: state.settings.shippingProviders,
+      defaultChannel:
+        state.settings.orderChannels.find((c) => c.id !== "shopee")?.name ||
+        "Tại cửa hàng",
+    });
+
+    const buttons =
+      parsed.missingFields.length === 0
+        ? [
+            [
+              { text: "✅ Xác nhận lên đơn", callback_data: `confirm:${draftId}` },
+              { text: "❌ Hủy", callback_data: `cancel:${draftId}` },
+            ],
+          ]
+        : [[{ text: "❌ Hủy bản nháp", callback_data: `cancel:${draftId}` }]];
+
+    const sent = await sendTelegramMessageWithButtons(
+      tg.botToken,
+      authorizedChatId,
+      formatOrderDraftPreviewMessage(parsed),
+      buttons,
+    );
+
+    await mutateState((s) => {
+      s.pendingTelegramOrders ||= [];
+      const filtered = s.pendingTelegramOrders.filter((d) => d.id !== draftId);
+      filtered.unshift({
+        id: draftId,
+        chatId: authorizedChatId,
+        botMessageId: sent.messageId,
+        rawText: combinedText,
+        draft: parsed,
+        createdAt: nowIso(),
+      });
+      s.pendingTelegramOrders = filtered.slice(0, 30);
+    });
+  }
+
+  return NextResponse.json({ ok: true });
+}
+
 export async function GET(request: Request) {
   const { data } = await readState();
   const url = new URL(request.url);
@@ -2017,6 +2527,9 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  if (new URL(request.url).searchParams.get("webhook") === "telegram") {
+    return handleTelegramWebhookRequest(request);
+  }
   if (!(await isAdminSession()))
     return jsonError("Phiên đăng nhập đã hết hạn.", 401);
   const body = (await request.json()) as Record<string, unknown>;
@@ -2094,6 +2607,7 @@ export async function POST(request: Request) {
       const notifyDailySummary = incoming.notifyDailySummary !== false;
 
       await mutateState((state) => {
+        const prev = state.settings.telegram;
         state.settings.telegram = {
           enabled,
           botToken,
@@ -2102,10 +2616,68 @@ export async function POST(request: Request) {
           notifyLowStock,
           lowStockThreshold,
           notifyDailySummary,
+          webhookSecret: prev?.webhookSecret || generateWebhookSecret(),
+          webhookUrl: prev?.webhookUrl || "",
         };
         addAudit(state, "Cài đặt", 0, "Cập nhật Telegram Bot", `Bật: ${enabled ? "Có" : "Không"} · Chat ID: ${chatId}`);
       });
       return NextResponse.json({ ok: true });
+    }
+
+    if (action === "registerTelegramWebhook") {
+      const incoming = (body.telegram || {}) as Record<string, unknown>;
+      const { data: current } = await readState();
+      const botToken = text(incoming.botToken) || current.settings.telegram?.botToken || "";
+      const chatId = text(incoming.chatId) || current.settings.telegram?.chatId || "";
+      if (!botToken || !chatId) {
+        return jsonError("Vui lòng nhập và lưu Bot Token cùng Chat ID trước khi kích hoạt nhận đơn.");
+      }
+
+      const origin = text(body.origin) || new URL(request.url).origin;
+      if (!origin.startsWith("https://")) {
+        return jsonError(
+          "Telegram bắt buộc địa chỉ HTTPS (tên miền web chính thức trên Netlify). Trên localhost không thể nhận Webhook.",
+        );
+      }
+
+      const webhookSecret = current.settings.telegram?.webhookSecret || generateWebhookSecret();
+      const webhookUrl = `${origin.replace(/\/+$/, "")}/api/store?webhook=telegram`;
+      const regRes = await setTelegramWebhook(botToken, webhookUrl, webhookSecret);
+      if (!regRes.ok) {
+        return jsonError(regRes.description || "Không thể đăng ký Webhook với Telegram.");
+      }
+
+      await mutateState((state) => {
+        const prev = state.settings.telegram || structuredClone(DEFAULT_TELEGRAM_SETTINGS);
+        state.settings.telegram = {
+          ...prev,
+          enabled: true,
+          botToken,
+          chatId,
+          webhookSecret,
+          webhookUrl,
+        };
+        addAudit(state, "Cài đặt", 0, "Kích hoạt Webhook Telegram", webhookUrl);
+      });
+
+      return NextResponse.json({
+        ok: true,
+        webhookUrl,
+        message: "Đã kích hoạt nhận đơn trực tiếp từ Telegram thành công!",
+      });
+    }
+
+    if (action === "getTelegramWebhookStatus") {
+      const { data: current } = await readState();
+      const botToken = current.settings.telegram?.botToken || "";
+      if (!botToken) {
+        return jsonError("Chưa cấu hình Bot Token.");
+      }
+      const info = await getTelegramWebhookInfo(botToken);
+      if (!info.ok) {
+        return jsonError(info.description || "Không kiểm tra được trạng thái Webhook.");
+      }
+      return NextResponse.json({ ok: true, info: info.result });
     }
 
     if (action === "testTelegram") {
@@ -2138,43 +2710,8 @@ export async function POST(request: Request) {
         return jsonError("Chưa cấu hình Bot Token hoặc Chat ID Telegram.");
       }
 
-      const today = nowIso().slice(0, 10);
-      const targetDate = text(body.date) || today;
-
-      const todayOrders = state.orders.filter(
-        (o) => !o.returned && o.orderDate.startsWith(targetDate),
-      );
-      const totalOrders = todayOrders.length;
-      const paidOrders = todayOrders.filter((o) => isPaidOrder(o.paymentStatus)).length;
-      const revenue = todayOrders
-        .filter((o) => isPaidOrder(o.paymentStatus))
-        .reduce((sum, o) => sum + manualOrderRevenue(o), 0);
-
-      const dayCash = state.cash.filter((c) => c.transactionDate.startsWith(targetDate));
-      const expenses = dayCash
-        .filter((c) => c.type === "Chi")
-        .reduce((sum, c) => sum + c.amount, 0);
-
-      const allCash = state.cash;
-      const totalIncome = allCash
-        .filter((c) => c.type === "Thu" || c.type === "Vốn vào" || c.type === "Vay")
-        .reduce((sum, c) => sum + c.amount, 0);
-      const totalExpense = allCash
-        .filter((c) => c.type === "Chi" || c.type === "Rút vốn" || c.type === "Trả nợ")
-        .reduce((sum, c) => sum + c.amount, 0);
-      const cashBalance = totalIncome - totalExpense;
-
-      const parts = targetDate.split("-");
-      const formattedDate = parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : targetDate;
-
-      const msg = formatDailyReportMessage({
-        date: formattedDate,
-        totalOrders,
-        paidOrders,
-        revenue,
-        expenses,
-        cashBalance,
-      });
+      const targetDate = text(body.date) || todayInVietnam();
+      const { formattedDate, msg } = buildDailyReportMessageForState(state, targetDate);
 
       const res = await sendTelegramMessage(tg.botToken, tg.chatId, msg);
       if (!res.ok) {
@@ -2368,9 +2905,8 @@ export async function POST(request: Request) {
 
     if (action === "createOrder") {
       const input = (body.order ?? {}) as OrderInput;
-      let values: ReturnType<typeof validatedOrderInput>;
       try {
-        values = validatedOrderInput(input);
+        validatedOrderInput(input);
       } catch (error) {
         return jsonError(
           error instanceof Error
@@ -2378,166 +2914,19 @@ export async function POST(request: Request) {
             : "Dữ liệu đơn hàng không hợp lệ.",
         );
       }
-      const {
-        surcharge,
-        shippingFee,
-        phone,
-        address,
-        shippingProvider,
-        shippingNote,
-        trackingCode,
-        paymentMethod,
-        discountType,
-        discountValue,
-      } = values;
       let code = "";
       let orderForNotification: Order | undefined;
       let tgSettings: TelegramSettings | undefined;
       let lowStockItemsToNotify: Array<{ name: string; sku?: string; color?: string; size?: string; stock: number }> = [];
       await mutateState((state) => {
-        const items = validatedOrderItems(state, input, values);
-        if (
-          !state.settings.shippingProviders.some(
-            (provider) => provider.name === shippingProvider,
-          )
-        )
-          throw new Error(
-            "Đơn vị vận chuyển không còn tồn tại. Hãy tải lại trang và chọn lại.",
-          );
-        const orderDate = text(input.orderDate) || nowIso().slice(0, 10);
-        const id = state.nextId++;
-        const subtotal = items.reduce((sum, item) => sum + item.lineTotal, 0);
-        const discountAmount = calculateOrderDiscount(
-          subtotal,
-          discountType,
-          discountValue,
-        );
-        const quantity = items.reduce((sum, item) => sum + item.quantity, 0);
-        const totalAmount =
-          subtotal - discountAmount + surcharge + shippingFee;
-        const first = items[0];
-        code = `LS${orderDate.slice(2, 10).replaceAll("-", "")}-${String(id).slice(-4)}`;
-        const paymentStatus = input.paymentStatus || "Chưa thanh toán";
-        const deliveryStatus = input.deliveryStatus || "Chờ lấy hàng";
-        const order: Order = {
-          id,
-          code,
-          customerName: input.customerName!.trim(),
-          phone,
-          address,
-          salesChannel: input.salesChannel || "Tại cửa hàng",
-          shippingProvider,
-          shippingNote,
-          trackingCode,
-          shippingFee,
-          deliveryStatus,
-          paymentStatus,
-          paymentMethod,
-          orderDate,
-          subtotal,
-          discountType,
-          discountValue,
-          discountAmount,
-          surcharge,
-          totalAmount,
-          productId: first.productId,
-          productName: first.productName,
-          color: first.color,
-          size: first.size,
-          quantity,
-          items,
-          reconciliationStatus:
-            isPaidOrder(paymentStatus) ? "Đã khớp" : "Chưa xử lý",
-          returned: 0,
-          stockDeducted: false,
-        };
-        state.orders.unshift(order);
-        setManualOrderStock(state, order, deliveryUsesStock(deliveryStatus));
-        const shipmentSku = [...new Set(items.map((item) => item.sku))].join(
-          ", ",
-        );
-        state.spxRows.unshift(
-          spxRow(
-            {
-              createDate: `${orderDate}T12:00`,
-              trackingCode: trackingCode || code,
-              status: order.deliveryStatus,
-              sku: shipmentSku,
-              color: items.length === 1 ? first.color : "",
-              size: items.length === 1 ? first.size : "",
-              province: address,
-              recipient: order.customerName,
-              provider: shippingProvider,
-              shippingNote,
-              sourceOrderCode: code,
-              orderValue: totalAmount - shippingFee,
-              codAmount:
-                paymentMethod === "COD" ? totalAmount - shippingFee : 0,
-              shippingFee,
-            },
-            state.nextId++,
-          ),
-        );
-        state.reconciliations.unshift({
-          id: state.nextId++,
-          orderId: id,
-          orderCode: code,
-          customerName: order.customerName,
-          status: order.reconciliationStatus,
-          discrepancyType:
-            isPaidOrder(paymentStatus) ? "Khớp đủ" : "Chờ tiền về",
-          expectedAmount: totalAmount,
-          actualAmount: isPaidOrder(paymentStatus) ? totalAmount : 0,
-          note: "",
-          resolvedAt: isPaidOrder(paymentStatus) ? orderDate : undefined,
-        });
-        if (isPaidOrder(paymentStatus))
-          state.cash.unshift({
-            id: state.nextId++,
-            type: "Thu",
-            category: "Tiền bán hàng",
-            amount: totalAmount - shippingFee,
-            partner: order.customerName,
-            reference: code,
-            note: "Tự động từ đơn hàng",
-            transactionDate: orderDate,
-          });
-        addAudit(
-          state,
-          "Đơn hàng",
-          id,
-          "Tạo mới",
-          `${order.salesChannel} · ${code} · ${items.length} dòng · ${quantity} sản phẩm · ${totalAmount}`,
-        );
-
-        orderForNotification = order;
-        tgSettings = state.settings.telegram;
-        if (tgSettings?.enabled && tgSettings.notifyLowStock) {
-          const threshold = tgSettings.lowStockThreshold || 5;
-          const involvedProductIds = new Set(items.map((it) => it.productId));
-          lowStockItemsToNotify = state.products.filter(
-            (p) => involvedProductIds.has(p.id) && p.stock <= threshold,
-          );
-        }
+        const result = insertManualOrderInState(state, input);
+        code = result.code;
+        orderForNotification = result.order;
+        tgSettings = result.tgSettings;
+        lowStockItemsToNotify = result.lowStockItemsToNotify;
       });
 
-      if (tgSettings?.enabled && tgSettings.botToken && tgSettings.chatId) {
-        const { botToken, chatId, notifyNewOrder, notifyLowStock } = tgSettings;
-        (async () => {
-          try {
-            if (notifyNewOrder && orderForNotification) {
-              const msg = formatNewOrderMessage(orderForNotification);
-              await sendTelegramMessage(botToken, chatId, msg);
-            }
-            if (notifyLowStock && lowStockItemsToNotify.length > 0) {
-              const stockMsg = formatLowStockMessage(lowStockItemsToNotify);
-              await sendTelegramMessage(botToken, chatId, stockMsg);
-            }
-          } catch (e) {
-            console.error("Failed to send Telegram notification:", e);
-          }
-        })();
-      }
+      dispatchOrderTelegramAlerts(tgSettings, orderForNotification, lowStockItemsToNotify);
 
       return NextResponse.json({ ok: true, code });
     }

@@ -7,6 +7,7 @@ import {
   Boxes,
   ChevronLeft,
   ChevronRight,
+  ClipboardPaste,
   FileDown,
   FileSpreadsheet,
   History,
@@ -25,6 +26,7 @@ import {
   Send,
   Settings2,
   ShoppingCart,
+  Sparkles,
   Truck,
   UnlockKeyhole,
   WalletCards,
@@ -32,6 +34,7 @@ import {
 import { CashBookPrinterDialog } from "@/components/cash-book-printer";
 import { TelegramSettingsDialog } from "@/components/telegram-settings-dialog";
 import { type TelegramSettings } from "@/lib/telegram";
+import { parseOrderMessage, type ParsedOrderDraft } from "@/lib/order-message-parser";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -2961,8 +2964,32 @@ function CreateOrderDialog({
         quantity,
       }))
     : [];
+  const defaultDate =
+    order?.orderDate.slice(0, 10) ||
+    (selectedMonth === currentMonthKey()
+      ? new Date().toISOString().slice(0, 10)
+      : `${selectedMonth}-01`);
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState(1);
+  const [orderDate, setOrderDate] = useState(defaultDate);
+  const [customerName, setCustomerName] = useState(order?.customerName || "Khách lẻ");
+  const [phone, setPhone] = useState(order?.phone || "");
+  const [address, setAddress] = useState(order?.address || "");
+  const [shippingProvider, setShippingProvider] = useState(
+    order?.shippingProvider || data.settings.shippingProviders[0]?.name || "",
+  );
+  const [trackingCode, setTrackingCode] = useState(order?.trackingCode || "");
+  const [shippingNote, setShippingNote] = useState(order?.shippingNote || "");
+  const [paymentMethod, setPaymentMethod] = useState(order?.paymentMethod || "Tiền mặt");
+  const [deliveryStatus, setDeliveryStatus] = useState(order?.deliveryStatus || "Chờ lấy hàng");
+  const [paymentStatus, setPaymentStatus] = useState(
+    order && isPaidOrder(order.paymentStatus)
+      ? "Đã thanh toán"
+      : order?.paymentStatus || "Chưa thanh toán",
+  );
+  const [quickText, setQuickText] = useState("");
+  const [quickDraft, setQuickDraft] = useState<ParsedOrderDraft | null>(null);
+  const [showQuickPaste, setShowQuickPaste] = useState(!order);
   const [productKey, setProductKey] = useState("");
   const [productSearch, setProductSearch] = useState("");
   const [color, setColor] = useState("");
@@ -2977,11 +3004,6 @@ function CreateOrderDialog({
   const [shippingFee, setShippingFee] = useState(
     order?.shippingFee ? String(order.shippingFee) : "",
   );
-  const defaultDate =
-    order?.orderDate.slice(0, 10) ||
-    (selectedMonth === currentMonthKey()
-      ? new Date().toISOString().slice(0, 10)
-      : `${selectedMonth}-01`);
   const latestSnapshot = data.inventoryRows.reduce(
     (latest, row) =>
       row.snapshotDate <= `${selectedMonth}-31` && row.snapshotDate > latest
@@ -3207,6 +3229,82 @@ function CreateOrderDialog({
     setSize("");
     setItemQuantity(1);
   };
+  const applyQuickZaloMessage = () => {
+    if (!quickText.trim()) {
+      toast.error("Hãy dán tin nhắn báo đơn từ Zalo vào ô trước.");
+      return;
+    }
+    const parsed = parseOrderMessage(quickText, {
+      products: data.products,
+      inventoryRows: data.inventoryRows,
+      catalogRows: data.catalogRows,
+      comboRules: rules,
+      orderChannels: data.settings.orderChannels,
+      shippingProviders: data.settings.shippingProviders,
+      defaultChannel: channel,
+    });
+    setQuickDraft(parsed);
+
+    if (parsed.customerName) setCustomerName(parsed.customerName);
+    if (parsed.phone) setPhone(parsed.phone);
+    if (parsed.address) setAddress(parsed.address);
+    if (parsed.shippingProvider) setShippingProvider(parsed.shippingProvider);
+    setShippingFee(parsed.shippingFee ? String(parsed.shippingFee) : "");
+    if (parsed.shippingNote) setShippingNote(parsed.shippingNote);
+    setPaymentMethod(parsed.paymentMethod);
+    setPaymentStatus(parsed.paymentStatus);
+
+    const completeDraftItems: OrderDraftItem[] = [];
+    let firstIncomplete: ParsedOrderDraft["items"][number] | null = null;
+
+    for (const it of parsed.items) {
+      const matchedChoice = choices.find(
+        (c) =>
+          c.sku.toUpperCase() === it.sku.toUpperCase() &&
+          catalogIdentityKey(c.sku, c.name) === catalogIdentityKey(it.sku, it.productName),
+      ) || choices.find((c) => c.sku.toUpperCase() === it.sku.toUpperCase());
+
+      const canonicalName = matchedChoice?.name || it.productName;
+      const canonicalProductId =
+        data.products.find((p) => p.sku === it.sku)?.id ||
+        data.catalogRows.find((c) => c.sku === it.sku)?.id ||
+        it.productId ||
+        1;
+
+      if (it.complete && it.sku && canonicalName && it.color && it.size) {
+        completeDraftItems.push({
+          productId: canonicalProductId,
+          sku: it.sku,
+          productName: canonicalName,
+          color: it.color,
+          size: it.size,
+          quantity: it.quantity,
+        });
+      } else if (!firstIncomplete) {
+        firstIncomplete = { ...it, productName: canonicalName };
+      }
+    }
+
+    if (completeDraftItems.length > 0) {
+      setItems(completeDraftItems);
+    }
+
+    if (firstIncomplete) {
+      if (firstIncomplete.sku && firstIncomplete.productName) {
+        setProductSearch(`${firstIncomplete.sku} · ${firstIncomplete.productName}`);
+        setProductKey(`${firstIncomplete.sku}|||${firstIncomplete.productName}`);
+      }
+      if (firstIncomplete.color) setColor(firstIncomplete.color);
+      if (firstIncomplete.size) setSize(firstIncomplete.size);
+      setItemQuantity(firstIncomplete.quantity || 1);
+    }
+
+    if (parsed.missingFields.length === 0) {
+      toast.success("Đã bóc tách đủ thông tin đơn hàng! Kiểm tra nhanh rồi lưu đơn.");
+    } else {
+      toast.info(`Đã điền tự động thông tin nhận diện được (${parsed.missingFields.length} mục cần bổ sung thêm).`);
+    }
+  };
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => { setOpen(nextOpen); if (nextOpen) setStep(1); }}>
       <DialogTrigger
@@ -3223,7 +3321,118 @@ function CreateOrderDialog({
           </DialogTitle>
           <DialogDescription>Bước {step}/3 · {step === 1 ? "Thông tin khách hàng" : step === 2 ? "Sản phẩm trong đơn" : "Vận chuyển và thanh toán"}</DialogDescription>
         </DialogHeader>
-        <div className="grid grid-cols-3 gap-3">{[1, 2, 3].map((number) => <div key={number} className={`h-2 rounded-full transition-colors ${number <= step ? "bg-[#0284c7]" : "bg-[#d8eef9]"}`} />)}</div>
+        <div className="grid grid-cols-3 gap-2">
+          {[
+            { num: 1, label: "1. Khách hàng" },
+            { num: 2, label: `2. Sản phẩm (${items.length})` },
+            { num: 3, label: "3. Vận chuyển & TT" },
+          ].map((tabItem) => (
+            <button
+              key={tabItem.num}
+              type="button"
+              onClick={() => setStep(tabItem.num)}
+              className={`rounded-xl px-2 py-1.5 text-center text-xs font-bold transition-colors ${
+                tabItem.num === step
+                  ? "bg-[#0284c7] text-white shadow-sm"
+                  : tabItem.num < step
+                    ? "bg-[#bae6fd] text-[#0c4a6e]"
+                    : "bg-[#e0f2fe] text-[#445267] hover:bg-[#bae6fd]/60"
+              }`}
+            >
+              {tabItem.label}
+            </button>
+          ))}
+        </div>
+
+        {!order && (
+          <div className="rounded-2xl border border-indigo-200 bg-gradient-to-br from-indigo-50/80 via-white to-sky-50/70 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setShowQuickPaste(!showQuickPaste)}
+                className="flex items-center gap-1.5 text-xs font-extrabold text-indigo-900"
+              >
+                <ClipboardPaste className="h-4 w-4 text-indigo-600" />
+                <span>Nhập nhanh từ tin nhắn Zalo / Khách nhắn</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuickText(
+                    "Chị Lan 0912345678 - 12 Cầu Giấy, Hà Nội - 1 full set S003 đen size L - ship 30k COD",
+                  );
+                  setShowQuickPaste(true);
+                }}
+                className="text-[11px] font-semibold text-indigo-600 hover:underline"
+              >
+                Dán câu mẫu thử
+              </button>
+            </div>
+
+            {showQuickPaste && (
+              <div className="mt-2.5 space-y-2.5">
+                <textarea
+                  rows={3}
+                  value={quickText}
+                  onChange={(e) => setQuickText(e.target.value)}
+                  placeholder="Dán tin nhắn báo đơn từ Zalo vào đây (VD: Chị Lan 0912345678 - 12 Cầu Giấy, Hà Nội - 1 full set S003 đen size L - ship 30k COD)..."
+                  className="w-full rounded-xl border border-indigo-200 bg-white p-2.5 text-xs leading-relaxed text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-200"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={applyQuickZaloMessage}
+                    className="h-8 gap-1.5 bg-indigo-600 text-xs font-bold text-white hover:bg-indigo-700"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Phân tích & Điền tự động
+                  </Button>
+                  {quickText && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuickText("");
+                        setQuickDraft(null);
+                      }}
+                      className="text-xs font-semibold text-slate-500 hover:text-slate-700"
+                    >
+                      Xóa tin nhắn
+                    </button>
+                  )}
+                </div>
+
+                {quickDraft && (
+                  <div
+                    className={`rounded-xl border px-3 py-2 text-xs ${
+                      quickDraft.missingFields.length === 0
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+                        : "border-amber-200 bg-amber-50 text-amber-900"
+                    }`}
+                  >
+                    {quickDraft.missingFields.length === 0 ? (
+                      <p className="font-bold">
+                        ✓ Đã nhận diện đủ: {quickDraft.customerName} · {quickDraft.phone} · {quickDraft.items.length} dòng SP · {quickDraft.paymentMethod}. Kiểm tra qua Bước 3 để lưu!
+                      </p>
+                    ) : (
+                      <div>
+                        <p className="font-bold">
+                          ⚠ Đã điền tự động các thông tin tìm thấy. Cần kiểm tra / chọn bổ sung:
+                        </p>
+                        <ul className="mt-1 list-disc pl-4 text-[11px]">
+                          {quickDraft.missingFields.map((m) => (
+                            <li key={m}>{m}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         <ActionForm
           showSubmit={step === 3}
           submitLabel={order ? "Lưu thay đổi" : "Lưu đơn hàng"}
@@ -3266,6 +3475,18 @@ function CreateOrderDialog({
             );
             setOpen(false);
             if (!order) {
+              setOrderDate(defaultDate);
+              setCustomerName("Khách lẻ");
+              setPhone("");
+              setAddress("");
+              setShippingProvider(data.settings.shippingProviders[0]?.name || "");
+              setTrackingCode("");
+              setShippingNote("");
+              setPaymentMethod("Tiền mặt");
+              setDeliveryStatus("Chờ lấy hàng");
+              setPaymentStatus("Chưa thanh toán");
+              setQuickText("");
+              setQuickDraft(null);
               setProductKey("");
               setProductSearch("");
               setColor("");
@@ -3285,7 +3506,8 @@ function CreateOrderDialog({
               <Input
                 name="orderDate"
                 type="date"
-                defaultValue={defaultDate}
+                value={orderDate}
+                onChange={(event) => setOrderDate(event.target.value)}
                 min={`${selectedMonth}-01`}
                 max={`${selectedMonth}-31`}
                 required
@@ -3294,7 +3516,8 @@ function CreateOrderDialog({
             <Field label="Khách hàng">
               <Input
                 name="customerName"
-                defaultValue={order?.customerName || "Khách lẻ"}
+                value={customerName}
+                onChange={(event) => setCustomerName(event.target.value)}
                 required
               />
             </Field>
@@ -3305,7 +3528,8 @@ function CreateOrderDialog({
                 name="phone"
                 type="tel"
                 inputMode="tel"
-                defaultValue={order?.phone || ""}
+                value={phone}
+                onChange={(event) => setPhone(event.target.value)}
                 placeholder="Ví dụ: 0912345678"
                 required
               />
@@ -3313,7 +3537,8 @@ function CreateOrderDialog({
             <Field label="Địa chỉ giao hàng">
               <Input
                 name="address"
-                defaultValue={order?.address || ""}
+                value={address}
+                onChange={(event) => setAddress(event.target.value)}
                 placeholder="Số nhà, đường, phường/xã, tỉnh/thành"
                 required
               />
@@ -3447,11 +3672,8 @@ function CreateOrderDialog({
             <Field label="Đơn vị vận chuyển">
               <Select
                 name="shippingProvider"
-                defaultValue={
-                  order?.shippingProvider ||
-                  data.settings.shippingProviders[0]?.name ||
-                  ""
-                }
+                value={shippingProvider}
+                onChange={(event) => setShippingProvider(event.target.value)}
                 required
               >
                 <option value="">Chọn đơn vị</option>
@@ -3463,7 +3685,8 @@ function CreateOrderDialog({
             <Field label="Mã vận đơn">
               <Input
                 name="trackingCode"
-                defaultValue={order?.trackingCode || ""}
+                value={trackingCode}
+                onChange={(event) => setTrackingCode(event.target.value)}
                 placeholder="Để trống nếu chưa có"
               />
             </Field>
@@ -3488,7 +3711,8 @@ function CreateOrderDialog({
             <Field label="Ghi chú vận chuyển">
               <Input
                 name="shippingNote"
-                defaultValue={order?.shippingNote || ""}
+                value={shippingNote}
+                onChange={(event) => setShippingNote(event.target.value)}
                 placeholder="Cách giao, giờ nhận hoặc lưu ý khác"
               />
             </Field>
@@ -3531,7 +3755,8 @@ function CreateOrderDialog({
             <Field label="Phương thức thanh toán">
               <Select
                 name="paymentMethod"
-                defaultValue={order?.paymentMethod || "Tiền mặt"}
+                value={paymentMethod}
+                onChange={(event) => setPaymentMethod(event.target.value)}
               >
                 <option>Tiền mặt</option>
                 <option>Chuyển khoản</option>
@@ -3582,7 +3807,8 @@ function CreateOrderDialog({
             <Field label="Trạng thái giao hàng">
               <Select
                 name="deliveryStatus"
-                defaultValue={order?.deliveryStatus || "Chờ lấy hàng"}
+                value={deliveryStatus}
+                onChange={(event) => setDeliveryStatus(event.target.value)}
               >
                 <option>Chờ lấy hàng</option>
                 <option>Đang giao</option>
@@ -3592,11 +3818,8 @@ function CreateOrderDialog({
             <Field label="Trạng thái thanh toán">
               <Select
                 name="paymentStatus"
-                defaultValue={
-                  order && isPaidOrder(order.paymentStatus)
-                    ? "Đã thanh toán"
-                    : order?.paymentStatus || "Chưa thanh toán"
-                }
+                value={paymentStatus}
+                onChange={(event) => setPaymentStatus(event.target.value)}
               >
                 <option>Chưa thanh toán</option>
                 <option>Chờ COD</option>

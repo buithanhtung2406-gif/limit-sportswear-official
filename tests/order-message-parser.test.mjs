@@ -1,0 +1,140 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { parseOrderMessage } from "../lib/order-message-parser.ts";
+import { formatOrderDraftPreviewMessage } from "../lib/telegram.ts";
+
+const mockContext = {
+  products: [
+    { id: 1, sku: "S001", name: "SET ba lỗ - chân váy", color: "Đen", size: "S", salePrice: 320000, stock: 10 },
+    { id: 2, sku: "S003", name: "SET (Áo · Quần)", color: "Đen", size: "L", salePrice: 350000, stock: 10 },
+  ],
+  inventoryRows: [
+    { snapshotDate: "2026-12-01", sku: "S003", itemType: "Áo", color: "Đen", sizeS: 5, sizeM: 5, sizeL: 5, freeSize: 0, oversize: 0, total: 15 },
+    { snapshotDate: "2026-12-01", sku: "S003", itemType: "Quần", color: "Đen", sizeS: 5, sizeM: 5, sizeL: 5, freeSize: 0, oversize: 0, total: 15 },
+    { snapshotDate: "2026-12-01", sku: "S003", itemType: "Áo", color: "Trắng", sizeS: 5, sizeM: 5, sizeL: 5, freeSize: 0, oversize: 0, total: 15 },
+    { snapshotDate: "2026-12-01", sku: "S001", itemType: "Chân váy", color: "Đen", sizeS: 5, sizeM: 5, sizeL: 5, freeSize: 0, oversize: 0, total: 15 },
+  ],
+  catalogRows: [
+    { id: 1, sku: "S003", name: "Full set", price: 350000 },
+    { id: 2, sku: "S003", name: "Áo", price: 190000 },
+    { id: 3, sku: "S003", name: "Quần", price: 180000 },
+    { id: 4, sku: "S001", name: "Chân váy", price: 170000 },
+  ],
+  comboRules: [
+    {
+      sku: "S001",
+      name: "SET ba lỗ - chân váy",
+      fullSetLabel: "Full set",
+      components: [
+        { name: "Ba lỗ", key: "ao", deductInFullSet: true, keywords: ["ba lo", "ao"] },
+        { name: "Chân váy", key: "chan-vay", deductInFullSet: true, keywords: ["chan vay", "vay"] },
+      ],
+    },
+    {
+      sku: "S003",
+      name: "SET (Áo · Quần)",
+      fullSetLabel: "Full set",
+      components: [
+        { name: "Áo", key: "ao", deductInFullSet: true, keywords: ["ao"] },
+        { name: "Quần", key: "quan", deductInFullSet: true, keywords: ["quan"] },
+      ],
+    },
+  ],
+  orderChannels: [
+    { id: "shopee", name: "Shopee" },
+    { id: "facebook", name: "Facebook" },
+    { id: "store", name: "Tại cửa hàng" },
+  ],
+  shippingProviders: [
+    { id: "spx", name: "SPX" },
+    { id: "ghn", name: "Giao hàng nhanh" },
+    { id: "viettel-post", name: "Viettel Post" },
+    { id: "other", name: "Khác" },
+  ],
+  defaultChannel: "Facebook",
+};
+
+test("parseOrderMessage parses standard single-line Zalo message", () => {
+  const draft = parseOrderMessage(
+    "Chị Lan 0912345678 - 12 Cầu Giấy, Hà Nội - 1 full set S003 đen size L - ship 30k COD",
+    mockContext,
+  );
+
+  assert.equal(draft.customerName, "Chị Lan");
+  assert.equal(draft.phone, "0912345678");
+  assert.equal(draft.address, "12 Cầu Giấy, Hà Nội");
+  assert.equal(draft.shippingFee, 30000);
+  assert.equal(draft.paymentMethod, "COD");
+  assert.equal(draft.paymentStatus, "Chưa thanh toán");
+  assert.equal(draft.items.length, 1);
+  assert.equal(draft.items[0].sku, "S003");
+  assert.equal(draft.items[0].productName, "Full set");
+  assert.equal(draft.items[0].color, "Đen");
+  assert.equal(draft.items[0].size, "L");
+  assert.equal(draft.items[0].quantity, 1);
+  assert.equal(draft.items[0].unitPrice, 350000);
+  assert.equal(draft.totalAmount, 380000);
+  assert.deepEqual(draft.missingFields, []);
+});
+
+test("parseOrderMessage parses multi-line message with multiple items and bank transfer", () => {
+  const msg = `Tên: Anh Minh
+SĐT: 0987.654.321
+ĐC: 45 Lê Lợi, Q1, TP.HCM
+2 áo S003 trắng size M
+1 chân váy S001 đen size S
+đã ck, ship GHN freeship`;
+
+  const draft = parseOrderMessage(msg, mockContext);
+
+  assert.equal(draft.customerName, "Anh Minh");
+  assert.equal(draft.phone, "0987654321");
+  assert.equal(draft.address, "45 Lê Lợi, Q1, TP.HCM");
+  assert.equal(draft.shippingProvider, "Giao hàng nhanh");
+  assert.equal(draft.shippingFee, 0);
+  assert.equal(draft.paymentMethod, "Chuyển khoản");
+  assert.equal(draft.paymentStatus, "Đã thanh toán");
+  assert.equal(draft.items.length, 2);
+  assert.deepEqual(
+    {
+      sku: draft.items[0].sku,
+      name: draft.items[0].productName,
+      color: draft.items[0].color,
+      size: draft.items[0].size,
+      qty: draft.items[0].quantity,
+    },
+    { sku: "S003", name: "Áo", color: "Trắng", size: "M", qty: 2 },
+  );
+  assert.deepEqual(
+    {
+      sku: draft.items[1].sku,
+      name: draft.items[1].productName,
+      color: draft.items[1].color,
+      size: draft.items[1].size,
+      qty: draft.items[1].quantity,
+    },
+    { sku: "S001", name: "Chân váy", color: "Đen", size: "S", qty: 1 },
+  );
+  assert.equal(draft.totalAmount, 2 * 190000 + 170000);
+  assert.deepEqual(draft.missingFields, []);
+});
+
+test("parseOrderMessage flags missing fields clearly and supports reply completion", () => {
+  const partial = parseOrderMessage("Chị Hoa - 1 set S003 đen", mockContext);
+  assert.ok(partial.missingFields.some((f) => f.includes("Số điện thoại")));
+  assert.ok(partial.missingFields.some((f) => f.includes("Địa chỉ")));
+  assert.ok(partial.missingFields.some((f) => f.includes("Size")));
+
+  const completed = parseOrderMessage(
+    "Chị Hoa - 1 set S003 đen\n0901234567 - 15 Xuân Thủy, Cầu Giấy, Hà Nội - size M",
+    mockContext,
+  );
+  assert.equal(completed.phone, "0901234567");
+  assert.equal(completed.items[0].size, "M");
+  assert.deepEqual(completed.missingFields, []);
+
+  const preview = formatOrderDraftPreviewMessage(completed);
+  assert.match(preview, /XÁC NHẬN ĐƠN TỪ TIN NHẮN/);
+  assert.match(preview, /Chị Hoa/);
+  assert.match(preview, /350\.000/);
+});

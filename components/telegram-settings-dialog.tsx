@@ -15,6 +15,8 @@ import {
   ChevronDown,
   ChevronUp,
   ShieldCheck,
+  Link2,
+  MessageSquarePlus,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -56,6 +58,7 @@ export function TelegramSettingsDialog({
 
   const [testing, setTesting] = useState(false);
   const [sendingReport, setSendingReport] = useState(false);
+  const [registeringWebhook, setRegisteringWebhook] = useState(false);
   const [saving, setSaving] = useState(false);
 
   // Sync state when dialog opens or settings change
@@ -92,6 +95,33 @@ export function TelegramSettingsDialog({
       toast.error(err instanceof Error ? err.message : "Gửi tin nhắn thử nghiệm thất bại.");
     } finally {
       setTesting(false);
+    }
+  };
+
+  const handleRegisterWebhook = async () => {
+    if (!botToken.trim() || !chatId.trim()) {
+      toast.error("Vui lòng nhập Bot Token và Chat ID trước.");
+      return;
+    }
+    setRegisteringWebhook(true);
+    try {
+      const res = (await post(
+        {
+          action: "registerTelegramWebhook",
+          origin: typeof window !== "undefined" ? window.location.origin : "",
+          telegram: { botToken: botToken.trim(), chatId: chatId.trim() },
+        },
+        "Đã kích hoạt nhận tin nhắn lên đơn qua Telegram thành công!",
+      )) as { ok?: boolean; error?: string };
+      if (res && res.error) {
+        toast.error(res.error);
+      } else {
+        setEnabled(true);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Kích hoạt Webhook thất bại.");
+    } finally {
+      setRegisteringWebhook(false);
     }
   };
 
@@ -250,7 +280,7 @@ export function TelegramSettingsDialog({
                   2
                 </span>
                 <div>
-                  Bấm <b>Start</b> $\rightarrow$ gửi lệnh <code>/newbot</code> $\rightarrow$ đặt tên hiển thị cho bot $\rightarrow$ đặt tên username kết thúc bằng chữ <code>bot</code> (Ví dụ: <code>LimitSportswear_bot</code>).
+                  Bấm <b>Start</b> → gửi lệnh <code>/newbot</code> → đặt tên hiển thị cho bot → đặt tên username kết thúc bằng chữ <code>bot</code> (Ví dụ: <code>LimitSportswear_bot</code>).
                 </div>
               </div>
               <div className="flex gap-2">
@@ -274,7 +304,7 @@ export function TelegramSettingsDialog({
                   5
                 </span>
                 <div>
-                  Tìm bot <b>@userinfobot</b> trên Telegram $\rightarrow$ bấm <b>Start</b> $\rightarrow$ copy dãy số <b>Id</b> (Ví dụ: <code>123456789</code>) dán vào ô <b>Chat ID</b>. 
+                  Tìm bot <b>@userinfobot</b> trên Telegram → bấm <b>Start</b> → copy dãy số <b>Id</b> (Ví dụ: <code>123456789</code>) dán vào ô <b>Chat ID</b>. 
                   <i>(Nếu muốn báo vào Nhóm: Mời bot vào nhóm chat và lấy ID của nhóm)</i>.
                 </div>
               </div>
@@ -318,6 +348,45 @@ export function TelegramSettingsDialog({
             </div>
           </div>
 
+          {/* 2-way Webhook: Receive orders from Telegram messages */}
+          <div className="rounded-2xl border border-indigo-200 bg-indigo-50/50 p-4">
+            <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+              <div className="space-y-1">
+                <p className="flex items-center gap-1.5 text-xs font-extrabold text-indigo-950">
+                  <MessageSquarePlus className="h-4 w-4 text-indigo-600" />
+                  Nhận đơn hàng trực tiếp từ tin nhắn Telegram (Webhook 2 chiều)
+                </p>
+                <p className="text-[11px] leading-relaxed text-indigo-900/80">
+                  Copy tin nhắn báo đơn từ Zalo gửi cho Bot Telegram → Bot tự bóc tách và hiện nút{" "}
+                  <b>“✅ Xác nhận lên đơn”</b> ngay trên chat.
+                </p>
+                {settings?.webhookUrl && (
+                  <p className="text-[11px] font-semibold text-emerald-700">
+                    ✓ Đã liên kết Webhook ({settings.webhookUrl})
+                  </p>
+                )}
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                onClick={handleRegisterWebhook}
+                disabled={registeringWebhook || !botToken.trim() || !chatId.trim()}
+                className="h-9 shrink-0 gap-1.5 bg-indigo-600 text-xs font-bold text-white hover:bg-indigo-700"
+              >
+                {registeringWebhook ? (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Link2 className="h-3.5 w-3.5" />
+                )}
+                {registeringWebhook
+                  ? "Đang kết nối..."
+                  : settings?.webhookUrl
+                    ? "Cập nhật Webhook"
+                    : "Kích hoạt nhận đơn"}
+              </Button>
+            </div>
+          </div>
+
           {/* Notification toggles */}
           <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-slate-50/50 p-4">
             <p className="text-xs font-extrabold uppercase tracking-wider text-slate-600">
@@ -343,7 +412,7 @@ export function TelegramSettingsDialog({
                 Cảnh báo khi tồn kho sản phẩm xuống thấp
               </label>
               <div className="flex items-center gap-2 pl-6 sm:pl-0">
-                <span className="text-[11px] text-slate-500">Báo khi còn $\le$</span>
+                <span className="text-[11px] text-slate-500">Báo khi còn ≤</span>
                 <Input
                   type="number"
                   min="1"
