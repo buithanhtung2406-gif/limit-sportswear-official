@@ -191,3 +191,92 @@ test("parseOrderMessage inherits SKU across shorthand items and preserves comma-
   assert.deepEqual(draft.missingFields, []);
 });
 
+test("parseOrderMessage selects exact SKU by default and switches to no-pad variant only when noted", () => {
+  const contextWithNoPad = {
+    ...mockContext,
+    products: [
+      ...mockContext.products,
+      { id: 3, sku: "S001KM", name: "SET ba lỗ - chân váy (Không mút)", color: "Đen", size: "M", salePrice: 310000, stock: 10 },
+    ],
+    catalogRows: [
+      ...mockContext.catalogRows,
+      { id: 5, sku: "S001", name: "Full set", price: 320000 },
+      { id: 6, sku: "S001", name: "Ba lỗ", price: 160000 },
+      { id: 7, sku: "S001KM", name: "Full set", price: 310000 },
+      { id: 8, sku: "S001KM", name: "Ba lỗ", price: 150000 },
+      { id: 9, sku: "S001KM", name: "Chân váy", price: 170000 },
+    ],
+    comboRules: [
+      ...mockContext.comboRules,
+      {
+        sku: "S001KM",
+        name: "SET ba lỗ - chân váy không mút",
+        fullSetLabel: "Full set",
+        components: [
+          { name: "Ba lỗ", key: "ao", deductInFullSet: true, keywords: ["ba lo", "ao"] },
+          { name: "Chân váy", key: "chan-vay", deductInFullSet: true, keywords: ["chan vay", "vay"] },
+        ],
+      },
+    ],
+  };
+
+  // Default (no note) -> S001
+  const normal = parseOrderMessage(
+    "Chị Lan 0912345678 - 12 Cầu Giấy, Hà Nội - S001 đen size M",
+    contextWithNoPad,
+  );
+  assert.equal(normal.items[0].sku, "S001");
+  assert.equal(normal.items[0].productName, "Full set");
+  assert.equal(normal.items[0].unitPrice, 320000);
+
+  // With "không mút" note -> S001KM
+  const noPad = parseOrderMessage(
+    "Chị Lan 0912345678 - 12 Cầu Giấy, Hà Nội - S001 không mút đen size M",
+    contextWithNoPad,
+  );
+  assert.equal(noPad.items[0].sku, "S001KM");
+  assert.equal(noPad.items[0].unitPrice, 310000);
+
+  // Without dedicated variant SKU in store -> keeps S001 and preserves "Không mút" note
+  const noVariant = parseOrderMessage(
+    "Chị Lan 0912345678 - 12 Cầu Giấy, Hà Nội - S003 ko mút đen size M",
+    contextWithNoPad,
+  );
+  assert.equal(noVariant.items[0].sku, "S003");
+  assert.match(noVariant.shippingNote, /Không mút/);
+});
+
+test("parseOrderMessage splits mixed-size components like 'áo S váy M' into separate retail items", () => {
+  const draft1 = parseOrderMessage(
+    "Chị Hoa 0912345678 - 15 Xuân Thủy, Cầu Giấy, Hà Nội - S001 đen áo S váy M",
+    mockContext,
+  );
+  assert.equal(draft1.items.length, 2);
+  assert.equal(draft1.items[0].sku, "S001");
+  assert.equal(draft1.items[0].productName, "Ba lỗ");
+  assert.equal(draft1.items[0].color, "Đen");
+  assert.equal(draft1.items[0].size, "S");
+  assert.equal(draft1.items[1].sku, "S001");
+  assert.equal(draft1.items[1].productName, "Chân váy");
+  assert.equal(draft1.items[1].color, "Đen");
+  assert.equal(draft1.items[1].size, "M");
+  assert.deepEqual(draft1.missingFields, []);
+
+  // Comma-header style: "S001 đen, áo S, váy M"
+  const draft2 = parseOrderMessage(
+    "Chị Hoa 0912345678 - 15 Xuân Thủy, Cầu Giấy, Hà Nội - S001 đen, áo S, váy M",
+    mockContext,
+  );
+  assert.equal(draft2.items.length, 2);
+  assert.equal(draft2.items[0].sku, "S001");
+  assert.equal(draft2.items[0].productName, "Ba lỗ");
+  assert.equal(draft2.items[0].color, "Đen");
+  assert.equal(draft2.items[0].size, "S");
+  assert.equal(draft2.items[1].sku, "S001");
+  assert.equal(draft2.items[1].productName, "Chân váy");
+  assert.equal(draft2.items[1].color, "Đen");
+  assert.equal(draft2.items[1].size, "M");
+  assert.deepEqual(draft2.missingFields, []);
+});
+
+

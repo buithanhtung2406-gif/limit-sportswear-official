@@ -442,104 +442,300 @@ function detectColorInSegment(
   return "";
 }
 
+function hasNoPadNote(value: string): boolean {
+  const norm = normalizeTextVi(value);
+  if (/\b(khong\s*mut|ko\s*mut|k\s*mut|kmut|komut)\b/.test(norm)) return true;
+  if (/\b[a-z]\d{2,4}[_\-]?km\b/.test(norm)) return true;
+  // "km" standalone when NOT followed by digits (e.g. avoid "km 5" in address)
+  if (/(?:^|[\s,.\-/])km(?=$|[\s,.\-/])/.test(norm) && !/\bkm\s*\d+/.test(norm)) {
+    return true;
+  }
+  return false;
+}
+
+function isNoPadIdentifier(value: string): boolean {
+  const norm = normalizeTextVi(value);
+  return (
+    /\b(khong\s*mut|ko\s*mut|k\s*mut|kmut|komut|km)\b/.test(norm) ||
+    /[a-z]\d{2,4}[_\-]?km\b/.test(norm)
+  );
+}
+
+function stripNoPadKeywords(value: string): string {
+  return value
+    .replace(
+      /(?:^|[\s,.\-/])(?:không\s*mút|khong\s*mut|ko\s*mút|ko\s*mut|k\s*mút|k\s*mut|kmut|komut|km)(?=$|[\s,.\-/])/gi,
+      " ",
+    )
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function resolveSkuForPadOption(
+  baseSku: string,
+  wantNoPad: boolean,
+  context: ParserContext,
+  knownSkus: string[],
+): { sku: string; matchedNoPadVariant: boolean } {
+  if (!baseSku) return { sku: baseSku, matchedNoPadVariant: false };
+  const upperBase = baseSku.toUpperCase();
+
+  // If the message already explicitly typed a no-pad SKU (e.g. S001KM), keep it
+  if (isNoPadIdentifier(upperBase)) {
+    return { sku: upperBase, matchedNoPadVariant: true };
+  }
+
+  if (!wantNoPad) {
+    // Default rule: no special note -> exact base SKU (e.g. S001 -> S001)
+    return { sku: upperBase, matchedNoPadVariant: false };
+  }
+
+  // Look for a matching "không mút" variant SKU in comboRules / catalogRows / products / knownSkus
+  const candidateFromKnown = knownSkus.find((k) => {
+    const ku = k.toUpperCase();
+    return ku !== upperBase && ku.startsWith(upperBase) && isNoPadIdentifier(ku);
+  });
+  if (candidateFromKnown) {
+    return { sku: candidateFromKnown.toUpperCase(), matchedNoPadVariant: true };
+  }
+
+  const candidateFromRules = (context.comboRules || []).find((r) => {
+    const rSku = r.sku.toUpperCase();
+    return (
+      rSku !== upperBase &&
+      (rSku.startsWith(upperBase) || normalizeTextVi(r.name).includes(upperBase.toLowerCase())) &&
+      (isNoPadIdentifier(rSku) || isNoPadIdentifier(r.name))
+    );
+  });
+  if (candidateFromRules) {
+    return { sku: candidateFromRules.sku.toUpperCase(), matchedNoPadVariant: true };
+  }
+
+  const candidateFromCatalog = context.catalogRows.find((c) => {
+    const cSku = c.sku.toUpperCase();
+    return (
+      cSku !== upperBase &&
+      cSku.startsWith(upperBase) &&
+      (isNoPadIdentifier(cSku) || isNoPadIdentifier(c.name))
+    );
+  });
+  if (candidateFromCatalog) {
+    return { sku: candidateFromCatalog.sku.toUpperCase(), matchedNoPadVariant: true };
+  }
+
+  const candidateFromProducts = context.products.find((p) => {
+    const pSku = p.sku.toUpperCase();
+    return (
+      pSku !== upperBase &&
+      pSku.startsWith(upperBase) &&
+      (isNoPadIdentifier(pSku) || isNoPadIdentifier(p.name))
+    );
+  });
+  if (candidateFromProducts) {
+    return { sku: candidateFromProducts.sku.toUpperCase(), matchedNoPadVariant: true };
+  }
+
+  return { sku: upperBase, matchedNoPadVariant: false };
+}
+
+function getComponentDefinitions(
+  sku: string,
+  context: ParserContext,
+): Array<{ name: string; keywords: string[] }> {
+  const rules = context.comboRules || [];
+  const rule = rules.find((r) => r.sku.toUpperCase() === sku.toUpperCase());
+  const defs: Array<{ name: string; keywords: string[] }> = [];
+
+  if (rule) {
+    for (const comp of rule.components) {
+      defs.push({
+        name: comp.name,
+        keywords: [comp.name, ...(comp.keywords || [])]
+          .map(normalizeTextVi)
+          .filter(Boolean),
+      });
+    }
+  }
+
+  const fallbacks: Array<{ name: string; keywords: string[] }> = [
+    { name: "Ba lỗ", keywords: ["ao ba lo", "ba lo"] },
+    { name: "Chân váy", keywords: ["chan vay", "vay"] },
+    { name: "Bra", keywords: ["bra"] },
+    { name: "Áo", keywords: ["ao"] },
+    { name: "Quần", keywords: ["quan"] },
+  ];
+
+  const existingKeywords = new Set(defs.flatMap((d) => d.keywords));
+  for (const fb of fallbacks) {
+    const unusedKws = fb.keywords.filter((kw) => !existingKeywords.has(kw));
+    if (unusedKws.length > 0) {
+      defs.push({ name: fb.name, keywords: unusedKws });
+    }
+  }
+
+  return defs;
+}
+
+type ComponentMention = {
+  canonicalName: string;
+  matchedKeyword: string;
+  startIndex: number;
+  endIndex: number;
+};
+
+function findComponentMentions(
+  normText: string,
+  sku: string,
+  context: ParserContext,
+): ComponentMention[] {
+  const defs = getComponentDefinitions(sku, context);
+  const allMatches: ComponentMention[] = [];
+
+  for (const def of defs) {
+    for (const kw of def.keywords) {
+      const regex = new RegExp(
+        `(?:^|[\\s,.\\-/+(])(${escapeRegex(kw)})(?=$|[\\s,.\\-+/:)])`,
+        "g",
+      );
+      let m: RegExpExecArray | null;
+      while ((m = regex.exec(normText)) !== null) {
+        const kwStart = m.index + m[0].indexOf(m[1]);
+        allMatches.push({
+          canonicalName: def.name,
+          matchedKeyword: m[1],
+          startIndex: kwStart,
+          endIndex: kwStart + m[1].length,
+        });
+      }
+    }
+  }
+
+  // Sort by startIndex ascending, then longest keyword first
+  allMatches.sort(
+    (a, b) => a.startIndex - b.startIndex || b.matchedKeyword.length - a.matchedKeyword.length,
+  );
+
+  // Deduplicate overlapping matches
+  const nonOverlapping: ComponentMention[] = [];
+  for (const m of allMatches) {
+    const overlaps = nonOverlapping.some(
+      (prev) => m.startIndex < prev.endIndex && m.endIndex > prev.startIndex,
+    );
+    if (!overlaps) {
+      nonOverlapping.push(m);
+    }
+  }
+
+  return nonOverlapping;
+}
+
+function lookupProductAndPrice(
+  sku: string,
+  productName: string,
+  context: ParserContext,
+): { productId: number; unitPrice: number } {
+  const productObj =
+    context.products.find((p) => p.sku.toUpperCase() === sku) ||
+    context.products[0];
+  const productId =
+    productObj?.id ||
+    context.catalogRows.find((c) => c.sku.toUpperCase() === sku)?.id ||
+    1;
+
+  const priceMatch =
+    context.catalogRows.find(
+      (c) =>
+        c.sku.toUpperCase() === sku &&
+        normalizeTextVi(c.name) === normalizeTextVi(productName),
+    ) || context.catalogRows.find((c) => c.sku.toUpperCase() === sku);
+
+  const unitPrice = priceMatch?.price ?? productObj?.salePrice ?? 0;
+  return { productId, unitPrice };
+}
+
 function detectProductInSegment(
   segment: string,
   context: ParserContext,
   knownSkus: string[],
   fallbackSku = "",
+  globalNoPad = false,
 ): {
+  rawSku: string;
   sku: string;
   productName: string;
   productId: number;
   unitPrice: number;
   matched: boolean;
   hasExplicitProductCue: boolean;
+  hasExplicitComponentOrSet: boolean;
+  wantNoPad: boolean;
+  matchedNoPadVariant: boolean;
 } {
   const norm = normalizeTextVi(segment);
 
-  // 1. Detect SKU
-  let sku = "";
-  for (const candidate of knownSkus) {
+  // 1. Detect SKU (longest known SKU first so S001KM matches before S001 if written literally)
+  let rawSku = "";
+  const sortedKnown = [...new Set(knownSkus)].sort((a, b) => b.length - a.length);
+  for (const candidate of sortedKnown) {
     const cNorm = candidate.toLowerCase();
     if (
       new RegExp(
         `(?:^|\\s|[.,\\-/#])${escapeRegex(cNorm)}(?:$|\\s|[.,\\-/])`,
       ).test(norm)
     ) {
-      sku = candidate.toUpperCase();
+      rawSku = candidate.toUpperCase();
       break;
     }
   }
-  if (!sku) {
-    const genericSku = segment.match(/\b([A-Za-z]\d{2,4})\b/);
+  if (!rawSku) {
+    const genericSku = segment.match(/\b([A-Za-z]\d{2,4}(?:KM)?)\b/i);
     if (genericSku) {
-      sku = genericSku[1].toUpperCase();
+      rawSku = genericSku[1].toUpperCase();
     }
   }
 
-  const effectiveSku = sku || fallbackSku;
+  const baseOrFallback = rawSku || fallbackSku;
+  const wantNoPad = hasNoPadNote(segment) || (Boolean(rawSku) && globalNoPad);
+  const { sku: resolvedSku, matchedNoPadVariant } = resolveSkuForPadOption(
+    baseOrFallback,
+    wantNoPad,
+    context,
+    knownSkus,
+  );
 
   // 2. Detect component / item type
   const rules = context.comboRules || [];
-  const rule = rules.find((r) => r.sku.toUpperCase() === effectiveSku);
+  const rule = rules.find((r) => r.sku.toUpperCase() === resolvedSku);
 
   let productName = "";
   let hasExplicitKeyword = false;
+  let hasExplicitComponentOrSet = false;
 
-  if (/\b(full\s*set|fullset|ca bo|nguyen bo|bo|set)\b/.test(norm)) {
+  const mentions = findComponentMentions(norm, resolvedSku, context);
+  if (mentions.length > 0) {
+    productName = mentions[0].canonicalName;
+    hasExplicitKeyword = true;
+    hasExplicitComponentOrSet = true;
+  } else if (/\b(full\s*set|fullset|ca bo|nguyen bo|bo|set)\b/.test(norm)) {
     productName = rule?.fullSetLabel || "Full set";
     hasExplicitKeyword = true;
-  } else if (rule) {
-    for (const comp of rule.components) {
-      const kws = [comp.name, ...(comp.keywords || [])].map(normalizeTextVi);
-      if (
-        kws.some(
-          (kw) =>
-            kw &&
-            new RegExp(`(?:^|\\s|[.,\\-/])${escapeRegex(kw)}(?:$|\\s|[.,\\-/])`).test(
-              norm,
-            ),
-        )
-      ) {
-        productName = comp.name;
-        hasExplicitKeyword = true;
-        break;
-      }
-    }
-  }
-
-  if (!productName) {
-    if (/\b(ba lo|ao ba lo)\b/.test(norm)) {
-      productName = "Ba lỗ";
-      hasExplicitKeyword = true;
-    } else if (/\b(chan vay|vay)\b/.test(norm)) {
-      productName = "Chân váy";
-      hasExplicitKeyword = true;
-    } else if (/\b(bra)\b/.test(norm)) {
-      productName = "Bra";
-      hasExplicitKeyword = true;
-    } else if (/\b(ao)\b/.test(norm)) {
-      productName = "Áo";
-      hasExplicitKeyword = true;
-    } else if (/\b(quan)\b/.test(norm)) {
-      productName = "Quần";
-      hasExplicitKeyword = true;
-    }
+    hasExplicitComponentOrSet = true;
   }
 
   // Try matching exact catalog name for that SKU
-  if (effectiveSku && !productName) {
+  if (resolvedSku && !productName) {
     const catForSku = context.catalogRows.filter(
-      (r) => r.sku.toUpperCase() === effectiveSku,
+      (r) => r.sku.toUpperCase() === resolvedSku,
     );
     for (const c of catForSku) {
       if (norm.includes(normalizeTextVi(c.name))) {
         productName = c.name;
         hasExplicitKeyword = true;
+        hasExplicitComponentOrSet = true;
         break;
       }
     }
-    if (!productName && sku) {
+    if (!productName && rawSku) {
       if (catForSku.length > 0) {
         const full = catForSku.find((c) =>
           normalizeTextVi(c.name).includes("full"),
@@ -551,38 +747,31 @@ function detectProductInSegment(
     }
   }
 
-  // Inherit fallback SKU if explicit product cue (or color+size) exists
   const finalSku =
-    sku ||
-    (hasExplicitKeyword && fallbackSku ? fallbackSku : "") ||
-    (hasExplicitKeyword && [...new Set(knownSkus)].length === 1
-      ? [...new Set(knownSkus)][0]
-      : "");
+    rawSku || hasExplicitKeyword
+      ? resolvedSku ||
+        ([...new Set(knownSkus)].filter((k) => !isNoPadIdentifier(k)).length === 1
+          ? [...new Set(knownSkus)].filter((k) => !isNoPadIdentifier(k))[0]
+          : "")
+      : "";
 
-  const productObj =
-    context.products.find((p) => p.sku.toUpperCase() === finalSku) ||
-    context.products[0];
-  const productId =
-    productObj?.id ||
-    context.catalogRows.find((c) => c.sku.toUpperCase() === finalSku)?.id ||
-    1;
-
-  const priceMatch =
-    context.catalogRows.find(
-      (c) =>
-        c.sku.toUpperCase() === finalSku &&
-        normalizeTextVi(c.name) === normalizeTextVi(productName),
-    ) || context.catalogRows.find((c) => c.sku.toUpperCase() === finalSku);
-
-  const unitPrice = priceMatch?.price ?? productObj?.salePrice ?? 0;
+  const { productId, unitPrice } = lookupProductAndPrice(
+    finalSku,
+    productName,
+    context,
+  );
 
   return {
+    rawSku,
     sku: finalSku,
     productName,
     productId,
     unitPrice,
-    matched: Boolean(sku || hasExplicitKeyword),
-    hasExplicitProductCue: Boolean(sku || hasExplicitKeyword),
+    matched: Boolean(rawSku || hasExplicitKeyword),
+    hasExplicitProductCue: Boolean(rawSku || hasExplicitKeyword),
+    hasExplicitComponentOrSet,
+    wantNoPad,
+    matchedNoPadVariant,
   };
 }
 
@@ -900,39 +1089,152 @@ export function parseOrderMessage(
   }
 }
 
-  // Parse items from itemSegments (supporting SKU inheritance across shorthand items)
+  // Detect global "không mút" note from shippingNote or non-address remaining segments
+  const consumedRemainingIndices = new Set<number>();
+  let globalNoPad = hasNoPadNote(shippingNote);
+  for (let i = 0; i < remainingSegments.length; i++) {
+    const rem = remainingSegments[i];
+    if (!looksLikeAddress(rem) && hasNoPadNote(rem)) {
+      globalNoPad = true;
+      const leftover = stripNoPadKeywords(rem);
+      if (!leftover || leftover.length < 2) {
+        consumedRemainingIndices.add(i);
+      }
+    }
+  }
+
+  // Parse items from itemSegments (supporting SKU inheritance, comma headers, and multi-component splits like "áo S váy M")
   const items: ParsedOrderItemDraft[] = [];
   let lastSeenSku = "";
-  for (const seg of itemSegments) {
-    const prod = detectProductInSegment(seg, context, knownSkus, lastSeenSku);
-    if (!prod.matched) continue;
-    if (prod.sku) lastSeenSku = prod.sku;
+  let lastHeaderColor = "";
+  let lastHeaderNoPad = false;
 
-    // Strip trailing shipping/payment noise before reading color/size/quantity
-    const itemClean = stripNoiseKeywords(seg, phoneRaw, shipRaw, false);
+  for (let segIdx = 0; segIdx < itemSegments.length; segIdx++) {
+    const seg = itemSegments[segIdx];
+    const prod = detectProductInSegment(
+      seg,
+      context,
+      knownSkus,
+      lastSeenSku,
+      globalNoPad || lastHeaderNoPad,
+    );
+    if (!prod.matched) continue;
+    if (prod.rawSku) {
+      lastSeenSku = prod.sku;
+      lastHeaderColor = "";
+      lastHeaderNoPad = prod.wantNoPad;
+    } else if (prod.sku) {
+      lastSeenSku = prod.sku;
+    }
+
+    if (prod.wantNoPad && !prod.matchedNoPadVariant) {
+      if (!normalizeTextVi(shippingNote).includes("khong mut")) {
+        shippingNote = [shippingNote, "Không mút"].filter(Boolean).join(" · ");
+      }
+    }
+
+    // Strip trailing shipping/payment/no-pad noise before reading color/size/quantity
+    const itemClean = stripNoPadKeywords(
+      stripNoiseKeywords(seg, phoneRaw, shipRaw, false),
+    );
 
     const skuColors = latestInv
       .filter((r) => !prod.sku || r.sku.toUpperCase() === prod.sku.toUpperCase())
       .map((r) => r.color);
-    const color = detectColorInSegment(
-      itemClean,
-      skuColors.length > 0 ? skuColors : inventoryColors,
-    );
-    const size = detectSizeInSegment(itemClean, knownSkus, false);
-    const quantity = detectQuantityInSegment(itemClean, knownSkus);
+    const palette = skuColors.length > 0 ? skuColors : inventoryColors;
+    const detectedColor = detectColorInSegment(itemClean, palette);
+    const segmentColor = detectedColor || lastHeaderColor;
+    const segmentSize = detectSizeInSegment(itemClean, knownSkus, false);
 
+    // Check comma-header pattern: e.g. "S001 đen, áo S, váy M"
+    if (
+      prod.rawSku &&
+      !prod.hasExplicitComponentOrSet &&
+      !segmentSize &&
+      segIdx + 1 < itemSegments.length
+    ) {
+      const nextProd = detectProductInSegment(
+        itemSegments[segIdx + 1],
+        context,
+        knownSkus,
+        prod.sku,
+        globalNoPad || prod.wantNoPad,
+      );
+      if (!nextProd.rawSku && nextProd.hasExplicitComponentOrSet) {
+        lastHeaderColor = segmentColor;
+        lastHeaderNoPad = prod.wantNoPad;
+        continue;
+      }
+    }
+
+    // Check multi-component retail split: e.g. "S001 đen áo S váy M" or "S003 trắng 2 áo M 1 quần L"
+    const normClean = normalizeTextVi(itemClean);
+    const mentions = findComponentMentions(normClean, prod.sku, context);
+
+    if (mentions.length >= 2) {
+      for (let k = 0; k < mentions.length; k++) {
+        const mention = mentions[k];
+        const prefixBefore = normClean.slice(0, mention.startIndex).trimEnd();
+        const qtyBeforeMatch = prefixBefore.match(/(?:^|\s)(\d{1,2}\s*x?)$/);
+        const sliceStart = qtyBeforeMatch
+          ? prefixBefore.length - qtyBeforeMatch[1].length
+          : mention.startIndex;
+
+        let sliceEnd = normClean.length;
+        if (k + 1 < mentions.length) {
+          const nextPrefix = normClean.slice(0, mentions[k + 1].startIndex).trimEnd();
+          const nextQtyMatch = nextPrefix.match(/(?:^|\s)(\d{1,2}\s*x?)$/);
+          sliceEnd = nextQtyMatch
+            ? nextPrefix.length - nextQtyMatch[1].length
+            : mentions[k + 1].startIndex;
+        }
+
+        const subChunk = normClean.slice(sliceStart, sliceEnd).trim();
+        const compName = mention.canonicalName;
+        const compSize = detectSizeInSegment(subChunk, knownSkus, false);
+        const compColor = detectColorInSegment(subChunk, palette) || segmentColor;
+        const compQty = detectQuantityInSegment(subChunk, knownSkus);
+        const { productId, unitPrice } = lookupProductAndPrice(
+          prod.sku,
+          compName,
+          context,
+        );
+
+        const missing: string[] = [];
+        if (!prod.sku) missing.push("Mã SKU");
+        if (!compName) missing.push("Loại SP");
+        if (!compColor) missing.push("Màu");
+        if (!compSize) missing.push("Size");
+
+        items.push({
+          productId,
+          sku: prod.sku,
+          productName: compName,
+          color: compColor,
+          size: compSize,
+          quantity: compQty,
+          unitPrice,
+          rawFragment: subChunk,
+          complete: missing.length === 0,
+          missing,
+        });
+      }
+      continue;
+    }
+
+    const quantity = detectQuantityInSegment(itemClean, knownSkus);
     const missing: string[] = [];
     if (!prod.sku) missing.push("Mã SKU");
     if (!prod.productName) missing.push("Loại SP");
-    if (!color) missing.push("Màu");
-    if (!size) missing.push("Size");
+    if (!segmentColor) missing.push("Màu");
+    if (!segmentSize) missing.push("Size");
 
     items.push({
       productId: prod.productId,
       sku: prod.sku,
       productName: prod.productName,
-      color,
-      size,
+      color: segmentColor,
+      size: segmentSize,
       quantity,
       unitPrice: prod.unitPrice,
       rawFragment: seg,
@@ -942,9 +1244,9 @@ export function parseOrderMessage(
   }
 
   // Fallback for separate-line size/color (strict matching so addresses/names don't falsely trigger!)
-  const consumedRemainingIndices = new Set<number>();
   if (items.some((it) => !it.size || !it.color)) {
     for (let i = 0; i < remainingSegments.length; i++) {
+      if (consumedRemainingIndices.has(i)) continue;
       const rem = remainingSegments[i];
       if (looksLikeAddress(rem)) continue;
 
