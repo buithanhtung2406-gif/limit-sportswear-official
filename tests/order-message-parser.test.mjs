@@ -138,3 +138,56 @@ test("parseOrderMessage flags missing fields clearly and supports reply completi
   assert.match(preview, /Chị Hoa/);
   assert.match(preview, /350\.000/);
 });
+
+test("parseOrderMessage handles unstructured single-line without dashes", () => {
+  const draft = parseOrderMessage(
+    "Chị Lan 0912345678 12 Cầu Giấy, Hà Nội lấy 1 bộ S003 đen size L 30k ship",
+    mockContext,
+  );
+
+  assert.equal(draft.customerName, "Chị Lan");
+  assert.equal(draft.phone, "0912345678");
+  assert.equal(draft.address, "12 Cầu Giấy, Hà Nội");
+  assert.equal(draft.shippingFee, 30000);
+  assert.equal(draft.items.length, 1);
+  assert.equal(draft.items[0].sku, "S003");
+  assert.equal(draft.items[0].color, "Đen");
+  assert.equal(draft.items[0].size, "L");
+  assert.deepEqual(draft.missingFields, []);
+});
+
+test("parseOrderMessage avoids false-positive color/size from Vietnamese district names", () => {
+  const draft = parseOrderMessage(
+    "Anh Hùng 0912345678 - 15 Hồng Bàng, Hải Phòng - 1 áo S003 trắng M",
+    mockContext,
+  );
+
+  assert.equal(draft.customerName, "Anh Hùng");
+  assert.equal(draft.address, "15 Hồng Bàng, Hải Phòng");
+  assert.equal(draft.items.length, 1);
+  assert.equal(draft.items[0].color, "Trắng");
+  assert.equal(draft.items[0].size, "M");
+  assert.deepEqual(draft.missingFields, []);
+});
+
+test("parseOrderMessage inherits SKU across shorthand items and preserves comma-separated address", () => {
+  const draft = parseOrderMessage(
+    "Chị Mai, 0988111222, 22 Lê Lợi, Q1, HCM, 1 bộ S003 đen L + 1 áo trắng M - đã ck",
+    mockContext,
+  );
+
+  assert.equal(draft.customerName, "Chị Mai");
+  assert.equal(draft.phone, "0988111222");
+  assert.equal(draft.address, "22 Lê Lợi, Q1, HCM");
+  assert.equal(draft.paymentMethod, "Chuyển khoản");
+  assert.equal(draft.paymentStatus, "Đã thanh toán");
+  assert.equal(draft.items.length, 2);
+  assert.equal(draft.items[0].sku, "S003");
+  assert.equal(draft.items[0].productName, "Full set");
+  assert.equal(draft.items[1].sku, "S003");
+  assert.equal(draft.items[1].productName, "Áo");
+  assert.equal(draft.items[1].color, "Trắng");
+  assert.equal(draft.items[1].size, "M");
+  assert.deepEqual(draft.missingFields, []);
+});
+

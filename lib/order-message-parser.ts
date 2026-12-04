@@ -95,6 +95,10 @@ export function normalizeTextVi(value: unknown): string {
     .trim();
 }
 
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function parseKiloPrice(raw: string): number {
   const cleaned = raw.trim().toLowerCase().replace(/\s+/g, "");
   const kMatch = cleaned.match(/^(\d+(?:[.,]\d+)?)k$/);
@@ -114,17 +118,13 @@ function normalizePhone(raw: string): string {
 }
 
 function extractPhone(text: string): { phone: string; matchedRaw: string } {
-  const patterns = [
-    /(?:\+?84|0)[\s.\-]?\d{2,3}[\s.\-]?\d{3}[\s.\-]?\d{3,4}/g,
-  ];
-  for (const regex of patterns) {
-    const matches = text.match(regex);
-    if (matches) {
-      for (const m of matches) {
-        const normalized = normalizePhone(m);
-        if (/^0\d{8,10}$/.test(normalized)) {
-          return { phone: normalized, matchedRaw: m };
-        }
+  const regex = /(?:\+?84|0)[\s.\-]?\d{2,3}[\s.\-]?\d{3}[\s.\-]?\d{3,4}/g;
+  const matches = text.match(regex);
+  if (matches) {
+    for (const m of matches) {
+      const normalized = normalizePhone(m);
+      if (/^0\d{8,10}$/.test(normalized)) {
+        return { phone: normalized, matchedRaw: m };
       }
     }
   }
@@ -136,21 +136,42 @@ function extractShippingFee(text: string): {
   matchedRaw: string[];
 } {
   const matchedRaw: string[] = [];
-  if (/\b(free\s*ship|freeship|mien\s*ship|mien\s*phi\s*van\s*chuyen|fs\s*ship)\b/i.test(normalizeTextVi(text))) {
-    const m = text.match(/free\s*ship|freeship|miễn\s*ship|miễn\s*phí\s*vận\s*chuyển/i);
+  if (
+    /\b(free\s*ship|freeship|mien\s*ship|mien\s*phi\s*van\s*chuyen|fs\s*ship)\b/i.test(
+      normalizeTextVi(text),
+    )
+  ) {
+    const m = text.match(
+      /free\s*ship|freeship|miễn\s*ship|miễn\s*phí\s*vận\s*chuyển|fs\s*ship/i,
+    );
     if (m) matchedRaw.push(m[0]);
     return { shippingFee: 0, matchedRaw };
   }
 
-  const shipRegex = /(?:phí\s*ship|phi\s*ship|ship|phí\s*vc|phi\s*vc|vận\s*chuyển)\s*[:=\-]?\s*(\d+(?:[.,]\d+)?\s*k|\d{1,3}(?:[.,]\d{3})+|\d{4,6})\s*(?:đ|d|vnd)?/i;
-  const match = text.match(shipRegex);
-  if (match) {
-    matchedRaw.push(match[0]);
-    const val = parseKiloPrice(match[1]);
+  // "ship 30k", "phí ship: 30.000đ", "ship 25000"
+  const shipPrefixRegex =
+    /(?:phí\s*ship|phi\s*ship|ship|phí\s*vc|phi\s*vc|vận\s*chuyển)\s*[:=\-]?\s*(\d+(?:[.,]\d+)?\s*k|\d{1,3}(?:[.,]\d{3})+|\d{4,6})\s*(?:đ|d|vnd)?/i;
+  const match1 = text.match(shipPrefixRegex);
+  if (match1) {
+    matchedRaw.push(match1[0]);
+    const val = parseKiloPrice(match1[1]);
     if (Number.isInteger(val) && val >= 0 && val <= 1_000_000) {
       return { shippingFee: val, matchedRaw };
     }
   }
+
+  // "30k ship", "30.000đ ship"
+  const shipSuffixRegex =
+    /(\d+(?:[.,]\d+)?\s*k|\d{1,3}(?:[.,]\d{3})+)\s*(?:đ|d|vnd)?\s*(?:phí\s*ship|phi\s*ship|ship|tiền\s*ship|tien\s*ship)\b/i;
+  const match2 = text.match(shipSuffixRegex);
+  if (match2) {
+    matchedRaw.push(match2[0]);
+    const val = parseKiloPrice(match2[1]);
+    if (Number.isInteger(val) && val >= 0 && val <= 1_000_000) {
+      return { shippingFee: val, matchedRaw };
+    }
+  }
+
   return { shippingFee: 0, matchedRaw };
 }
 
@@ -161,7 +182,11 @@ function extractPaymentInfo(text: string): {
   const norm = normalizeTextVi(text);
 
   let paymentMethod: "Tiền mặt" | "Chuyển khoản" | "Thẻ" | "COD" = "COD";
-  if (/\b(chuyen khoan|ck|bank|vietqr|qr|vcb|tcb|mb|tpbank|acb|bidv)\b/.test(norm)) {
+  if (
+    /\b(chuyen khoan|ck|bank|vietqr|qr|vcb|tcb|mb|tpbank|acb|bidv)\b/.test(
+      norm,
+    )
+  ) {
     paymentMethod = "Chuyển khoản";
   } else if (/\b(tien mat|tm|tai cua hang|tai shop)\b/.test(norm)) {
     paymentMethod = "Tiền mặt";
@@ -173,15 +198,18 @@ function extractPaymentInfo(text: string): {
 
   let paymentStatus: "Chưa thanh toán" | "Đã thanh toán" = "Chưa thanh toán";
   if (
-    /\b(da ck|da chuyen khoan|da thanh toan|da tt|thanh toan roi|ck roi|da tra|da nhan tien|paid)\b/.test(
+    /\b(da ck|da chuyen khoan|da thanh toan|da tt|thanh toan roi|ck roi|da tra|da nhan tien|ck du|paid)\b/.test(
       norm,
     )
   ) {
     paymentStatus = "Đã thanh toán";
-    if (paymentMethod === "COD" && /\b(da ck|ck roi|da chuyen khoan)\b/.test(norm)) {
+    if (
+      paymentMethod === "COD" &&
+      /\b(da ck|ck roi|da chuyen khoan|ck du)\b/.test(norm)
+    ) {
       paymentMethod = "Chuyển khoản";
     }
-  } else if (/\b(chua tt|chua thanh toan|chua ck|cod)\b/.test(norm)) {
+  } else if (/\b(chua tt|chua thanh toan|chua ck|thu cod|cod)\b/.test(norm)) {
     paymentStatus = "Chưa thanh toán";
   }
 
@@ -194,7 +222,6 @@ function extractShippingProvider(
 ): { provider: string; extraNote: string } {
   const norm = normalizeTextVi(text);
 
-  // Match configured providers first
   for (const p of providers) {
     const pNorm = normalizeTextVi(p.name);
     if (pNorm && pNorm !== "khac" && norm.includes(pNorm)) {
@@ -202,7 +229,6 @@ function extractShippingProvider(
     }
   }
 
-  // Common abbreviations
   const findByKeywords = (keywords: string[]) =>
     providers.find((p) => {
       const pn = normalizeTextVi(p.name);
@@ -211,27 +237,42 @@ function extractShippingProvider(
 
   if (/\b(ghn|giao hang nhanh)\b/.test(norm)) {
     const found = findByKeywords(["ghn", "giao hang nhanh"]);
-    return { provider: found || providers[0]?.name || "Giao hàng nhanh", extraNote: found ? "" : "GHN" };
+    return {
+      provider: found || providers[0]?.name || "Giao hàng nhanh",
+      extraNote: found ? "" : "GHN",
+    };
   }
   if (/\b(vtp|viettel|viettel post)\b/.test(norm)) {
     const found = findByKeywords(["viettel", "vtp"]);
-    return { provider: found || providers[0]?.name || "Viettel Post", extraNote: found ? "" : "Viettel Post" };
+    return {
+      provider: found || providers[0]?.name || "Viettel Post",
+      extraNote: found ? "" : "Viettel Post",
+    };
   }
   if (/\b(spx|shopee express)\b/.test(norm)) {
     const found = findByKeywords(["spx"]);
-    return { provider: found || providers[0]?.name || "SPX", extraNote: found ? "" : "SPX" };
+    return {
+      provider: found || providers[0]?.name || "SPX",
+      extraNote: found ? "" : "SPX",
+    };
   }
   if (/\b(ghtk|giao hang tiet kiem)\b/.test(norm)) {
     const found = findByKeywords(["ghtk", "tiet kiem"]);
     if (found) return { provider: found, extraNote: "" };
-    const other = providers.find((p) => normalizeTextVi(p.name) === "khac")?.name || providers[0]?.name || "Khác";
+    const other =
+      providers.find((p) => normalizeTextVi(p.name) === "khac")?.name ||
+      providers[0]?.name ||
+      "Khác";
     return { provider: other, extraNote: "GHTK" };
   }
   if (/\b(grab|be|xanh sm|aha|ahamove)\b/.test(norm)) {
     const found = findByKeywords(["grab", "aha"]);
     if (found) return { provider: found, extraNote: "" };
     const m = text.match(/\b(grab|xanh sm|ahamove|be)\b/i);
-    const other = providers.find((p) => normalizeTextVi(p.name) === "khac")?.name || providers[0]?.name || "Khác";
+    const other =
+      providers.find((p) => normalizeTextVi(p.name) === "khac")?.name ||
+      providers[0]?.name ||
+      "Khác";
     return { provider: other, extraNote: m ? `Ship ${m[0]}` : "" };
   }
 
@@ -277,7 +318,9 @@ function extractSalesChannel(
   );
 }
 
-function getLatestInventory(inventoryRows: ParserInventoryRow[]): ParserInventoryRow[] {
+function getLatestInventory(
+  inventoryRows: ParserInventoryRow[],
+): ParserInventoryRow[] {
   const latest = inventoryRows.reduce(
     (max, r) => (r.snapshotDate > max ? r.snapshotDate : max),
     "",
@@ -286,11 +329,14 @@ function getLatestInventory(inventoryRows: ParserInventoryRow[]): ParserInventor
   return inventoryRows.filter((r) => r.snapshotDate === latest);
 }
 
-function detectSizeInSegment(segment: string, knownSkus: string[]): string {
-  // Remove SKUs and phone numbers before detecting standalone S/M/L
+function detectSizeInSegment(
+  segment: string,
+  knownSkus: string[],
+  strictOnly = false,
+): string {
   let cleaned = segment;
   for (const sku of knownSkus) {
-    cleaned = cleaned.replace(new RegExp(`\\b${sku}\\b`, "gi"), " ");
+    cleaned = cleaned.replace(new RegExp(`\\b${escapeRegex(sku)}\\b`, "gi"), " ");
   }
   cleaned = cleaned.replace(/\b0\d{8,10}\b/g, " ");
 
@@ -299,15 +345,25 @@ function detectSizeInSegment(segment: string, knownSkus: string[]): string {
   if (/\b(free\s*size|freesize|fs)\b/.test(norm)) return "Free size";
   if (/\b(over\s*size|oversize|os)\b/.test(norm)) return "Oversize";
 
-  const explicit = norm.match(/\b(?:size|sz|co)\s*[:=\-]?\s*(s|m|l|xl|xxl)\b/);
+  const explicit = norm.match(
+    /\b(?:size|sz|co)\s*[:=\-]?\s*(s|m|l|xl|xxl)\b/,
+  );
   if (explicit) {
     const s = explicit[1].toUpperCase();
     if (s === "S" || s === "M" || s === "L") return s;
     if (s === "XL" || s === "XXL") return "Oversize";
   }
 
-  // Standalone S / M / L token (avoid matching "s" inside "sdt" or "tp hcm")
-  const standalone = norm.match(/(?:^|[\s,.\-/(])(s|m|l)(?:$|[\s,.\-/)/])/);
+  if (strictOnly) {
+    // Only accept if entire trimmed token is S, M, or L
+    const exact = norm.match(/^(s|m|l)$/);
+    return exact ? exact[1].toUpperCase() : "";
+  }
+
+  // Inside an item fragment, match standalone S / M / L (avoid "p.", "q.", etc. before)
+  const standalone = norm.match(
+    /(?:^|[\s,.\-/(])(s|m|l)(?:$|[\s,.\-/)/])/,
+  );
   if (standalone) {
     return standalone[1].toUpperCase();
   }
@@ -321,18 +377,23 @@ function detectColorInSegment(
 ): string {
   const norm = normalizeTextVi(segment);
 
-  // 1. Try matching actual colors in inventory (longest first)
+  // 1. Exact inventory colors (longest first)
   const sortedColors = [...new Set(inventoryColors.filter(Boolean))].sort(
     (a, b) => b.length - a.length,
   );
   for (const col of sortedColors) {
     const colNorm = normalizeTextVi(col);
-    if (colNorm && new RegExp(`(?:^|\\s|[.,\\-/])${colNorm}(?:$|\\s|[.,\\-/])`).test(norm)) {
+    if (
+      colNorm &&
+      new RegExp(`(?:^|\\s|[.,\\-/])${escapeRegex(colNorm)}(?:$|\\s|[.,\\-/])`).test(
+        norm,
+      )
+    ) {
       return col;
     }
   }
 
-  // 2. Fallback common Vietnamese clothing colors
+  // 2. Common Vietnamese clothing colors (be careful with "do", "be", "cam", "tim", "den")
   const commonColors: Array<[string, string]> = [
     ["xanh than", "Xanh than"],
     ["xanh den", "Xanh đen"],
@@ -359,9 +420,19 @@ function detectColorInSegment(
     ["cam", "Cam"],
   ];
 
+  // Require accent-safe or color-prefix or avoid matching inside words like "ban do", "chi be", "giao den"
+  const safeNorm = norm
+    .replace(/\b(?:giao|gui|chuyen)\s+den\b/g, " ")
+    .replace(/\b(?:chi|anh|co|em|be)\s+[a-z]+\b/g, (m) =>
+      m.startsWith("be ") ? " " : m,
+    );
+
   for (const [kw, label] of commonColors) {
-    if (new RegExp(`(?:^|\\s|[.,\\-/])${kw}(?:$|\\s|[.,\\-/])`).test(norm)) {
-      // Map back to inventory color if it contains keyword (e.g. "Xanh" matches "Xanh lá" if only one)
+    if (
+      new RegExp(`(?:^|\\s|[.,\\-/])${escapeRegex(kw)}(?:$|\\s|[.,\\-/])`).test(
+        safeNorm,
+      )
+    ) {
       const invMatch = sortedColors.find((c) => normalizeTextVi(c) === kw);
       if (invMatch) return invMatch;
       return label;
@@ -375,12 +446,14 @@ function detectProductInSegment(
   segment: string,
   context: ParserContext,
   knownSkus: string[],
+  fallbackSku = "",
 ): {
   sku: string;
   productName: string;
   productId: number;
   unitPrice: number;
   matched: boolean;
+  hasExplicitProductCue: boolean;
 } {
   const norm = normalizeTextVi(segment);
 
@@ -388,7 +461,11 @@ function detectProductInSegment(
   let sku = "";
   for (const candidate of knownSkus) {
     const cNorm = candidate.toLowerCase();
-    if (new RegExp(`(?:^|\\s|[.,\\-/#])${cNorm}(?:$|\\s|[.,\\-/])`).test(norm)) {
+    if (
+      new RegExp(
+        `(?:^|\\s|[.,\\-/#])${escapeRegex(cNorm)}(?:$|\\s|[.,\\-/])`,
+      ).test(norm)
+    ) {
       sku = candidate.toUpperCase();
       break;
     }
@@ -400,94 +477,137 @@ function detectProductInSegment(
     }
   }
 
+  const effectiveSku = sku || fallbackSku;
+
   // 2. Detect component / item type
   const rules = context.comboRules || [];
-  const rule = rules.find((r) => r.sku.toUpperCase() === sku);
+  const rule = rules.find((r) => r.sku.toUpperCase() === effectiveSku);
 
   let productName = "";
+  let hasExplicitKeyword = false;
+
   if (/\b(full\s*set|fullset|ca bo|nguyen bo|bo|set)\b/.test(norm)) {
     productName = rule?.fullSetLabel || "Full set";
+    hasExplicitKeyword = true;
   } else if (rule) {
     for (const comp of rule.components) {
       const kws = [comp.name, ...(comp.keywords || [])].map(normalizeTextVi);
-      if (kws.some((kw) => kw && norm.includes(kw))) {
+      if (
+        kws.some(
+          (kw) =>
+            kw &&
+            new RegExp(`(?:^|\\s|[.,\\-/])${escapeRegex(kw)}(?:$|\\s|[.,\\-/])`).test(
+              norm,
+            ),
+        )
+      ) {
         productName = comp.name;
+        hasExplicitKeyword = true;
         break;
       }
     }
   }
 
   if (!productName) {
-    if (/\b(ba lo|ao ba lo)\b/.test(norm)) productName = "Ba lỗ";
-    else if (/\b(chan vay|vay)\b/.test(norm)) productName = "Chân váy";
-    else if (/\b(bra)\b/.test(norm)) productName = "Bra";
-    else if (/\b(ao)\b/.test(norm)) productName = "Áo";
-    else if (/\b(quan)\b/.test(norm)) productName = "Quần";
+    if (/\b(ba lo|ao ba lo)\b/.test(norm)) {
+      productName = "Ba lỗ";
+      hasExplicitKeyword = true;
+    } else if (/\b(chan vay|vay)\b/.test(norm)) {
+      productName = "Chân váy";
+      hasExplicitKeyword = true;
+    } else if (/\b(bra)\b/.test(norm)) {
+      productName = "Bra";
+      hasExplicitKeyword = true;
+    } else if (/\b(ao)\b/.test(norm)) {
+      productName = "Áo";
+      hasExplicitKeyword = true;
+    } else if (/\b(quan)\b/.test(norm)) {
+      productName = "Quần";
+      hasExplicitKeyword = true;
+    }
   }
 
   // Try matching exact catalog name for that SKU
-  if (sku && !productName) {
-    const catForSku = context.catalogRows.filter((r) => r.sku.toUpperCase() === sku);
+  if (effectiveSku && !productName) {
+    const catForSku = context.catalogRows.filter(
+      (r) => r.sku.toUpperCase() === effectiveSku,
+    );
     for (const c of catForSku) {
       if (norm.includes(normalizeTextVi(c.name))) {
         productName = c.name;
+        hasExplicitKeyword = true;
         break;
       }
     }
-    if (!productName && catForSku.length > 0) {
-      const full = catForSku.find((c) => normalizeTextVi(c.name).includes("full"));
-      productName = full?.name || catForSku[0].name;
-    } else if (!productName) {
-      productName = "Full set";
+    if (!productName && sku) {
+      if (catForSku.length > 0) {
+        const full = catForSku.find((c) =>
+          normalizeTextVi(c.name).includes("full"),
+        );
+        productName = full?.name || catForSku[0].name;
+      } else {
+        productName = "Full set";
+      }
     }
   }
 
-  // If SKU missing but productName found and catalog has matching item, try inferring if unambiguous
-  if (!sku && productName) {
-    const uniqueSkus = [...new Set(knownSkus)];
-    if (uniqueSkus.length === 1) {
-      sku = uniqueSkus[0];
-    }
-  }
+  // Inherit fallback SKU if explicit product cue (or color+size) exists
+  const finalSku =
+    sku ||
+    (hasExplicitKeyword && fallbackSku ? fallbackSku : "") ||
+    (hasExplicitKeyword && [...new Set(knownSkus)].length === 1
+      ? [...new Set(knownSkus)][0]
+      : "");
 
   const productObj =
-    context.products.find((p) => p.sku.toUpperCase() === sku) ||
+    context.products.find((p) => p.sku.toUpperCase() === finalSku) ||
     context.products[0];
-  const productId = productObj?.id || context.catalogRows.find((c) => c.sku.toUpperCase() === sku)?.id || 1;
+  const productId =
+    productObj?.id ||
+    context.catalogRows.find((c) => c.sku.toUpperCase() === finalSku)?.id ||
+    1;
 
-  // Lookup price
-  const priceMatch = context.catalogRows.find(
-    (c) =>
-      c.sku.toUpperCase() === sku &&
-      normalizeTextVi(c.name) === normalizeTextVi(productName),
-  ) || context.catalogRows.find((c) => c.sku.toUpperCase() === sku);
+  const priceMatch =
+    context.catalogRows.find(
+      (c) =>
+        c.sku.toUpperCase() === finalSku &&
+        normalizeTextVi(c.name) === normalizeTextVi(productName),
+    ) || context.catalogRows.find((c) => c.sku.toUpperCase() === finalSku);
 
   const unitPrice = priceMatch?.price ?? productObj?.salePrice ?? 0;
 
   return {
-    sku,
+    sku: finalSku,
     productName,
     productId,
     unitPrice,
-    matched: Boolean(sku || productName),
+    matched: Boolean(sku || hasExplicitKeyword),
+    hasExplicitProductCue: Boolean(sku || hasExplicitKeyword),
   };
 }
 
 function detectQuantityInSegment(segment: string, knownSkus: string[]): number {
   let cleaned = segment;
   for (const sku of knownSkus) {
-    cleaned = cleaned.replace(new RegExp(`\\b${sku}\\b`, "gi"), " ");
+    cleaned = cleaned.replace(
+      new RegExp(`\\b${escapeRegex(sku)}\\b`, "gi"),
+      " ",
+    );
   }
-  // Ignore prices like 350k, 350.000
-  cleaned = cleaned.replace(/\d+(?:[.,]\d+)?\s*(?:k|đ|d|vnd)\b/gi, " ");
+  cleaned = cleaned.replace(/\d+(?:[.,]\d+)?\s*(?:k|đ|d|vnd)(?=$|\s|[,.\-)])/gi, " ");
   cleaned = cleaned.replace(/\d{1,3}(?:[.,]\d{3})+/g, " ");
   cleaned = cleaned.replace(/\b0\d{8,10}\b/g, " ");
 
   const m1 = cleaned.match(/\b(?:sl|so\s*luong|x)\s*[:=\-]?\s*(\d{1,2})\b/i);
   if (m1) return Math.max(1, Number(m1[1]));
 
-  const m2 = cleaned.match(/\b(\d{1,2})\s*(?:x|bo|bộ|set|full\s*set|cai|cái|chiec|chiếc|ao|áo|quan|quần|vay|váy)\b/i);
+  const m2 = cleaned.match(
+    /\b(\d{1,2})\s*(?:x|bo|bộ|set|full\s*set|cai|cái|chiec|chiếc|ao|áo|quan|quần|vay|váy|bra)\b/i,
+  );
   if (m2) return Math.max(1, Number(m2[1]));
+
+  const mLead = cleaned.trim().match(/^(\d{1,2})\s+/);
+  if (mLead) return Math.max(1, Number(mLead[1]));
 
   return 1;
 }
@@ -495,7 +615,7 @@ function detectQuantityInSegment(segment: string, knownSkus: string[]): number {
 function looksLikeAddress(seg: string): boolean {
   const norm = normalizeTextVi(seg);
   if (
-    /\b(duong|ngo|ngach|hem|to|khu|phuong|xa|thi tran|quan|huyen|thanh pho|tp|tinh|so nha|chung cu|toa|kdt|thon|xom|ap|q\d+|p\d+)\b/.test(
+    /\b(duong|ngo|ngach|hem|to|khu|phuong|xa|thi tran|quan|huyen|thanh pho|tp|tinh|so nha|chung cu|toa|kdt|thon|xom|ap|q\d+|p\d+|km\d+)\b/.test(
       norm,
     )
   ) {
@@ -504,6 +624,103 @@ function looksLikeAddress(seg: string): boolean {
   return /\b(ha noi|hn|ho chi minh|hcm|tphcm|sai gon|sg|da nang|hai phong|can tho|cau giay|dong da|thanh xuan|hoan kiem|ba dinh|hai ba trung|hoang mai|ha dong|long bien|binh thanh|go vap|tan binh|tan phu|phu nhuan|thu duc|binh duong|dong nai|bac ninh|hai duong|thanh hoa|nghe an|ha tinh|quang ninh|khanh hoa|lam dong|vung tau|tay ninh|long an|tien giang)\b/.test(
     norm,
   );
+}
+
+/**
+ * Splits a mixed segment like "12 Cầu Giấy HN lấy 1 full set S003 đen L"
+ * or "1 full set S003 đen L giao về 12 Cầu Giấy HN" into product vs non-product chunks.
+ */
+function splitMixedProductSegment(
+  part: string,
+  knownSkus: string[],
+  comboRules?: ParserComboRule[],
+): string[] {
+  const norm = normalizeTextVi(part);
+  const prodKwTerms = [
+    "full\\s*set",
+    "fullset",
+    "ca\\s*bo",
+    "nguyen\\s*bo",
+    "ba\\s*lo",
+    "chan\\s*vay",
+    "set",
+    "bo",
+    "ao",
+    "quan",
+    "vay",
+    "bra",
+    ...(comboRules || []).flatMap((r) =>
+      r.components.flatMap((c) => [c.name, ...(c.keywords || [])].map(normalizeTextVi)),
+    ),
+    ...knownSkus.map((s) => s.toLowerCase()),
+  ]
+    .filter(Boolean)
+    .map(escapeRegex);
+
+  const uniqueTerms = [...new Set(prodKwTerms)];
+  // Look for "<qty> <productCue>" or "<sku>"
+  const triggerRegex = new RegExp(
+    `(?:^|\\s)(?:(?:\\d{1,2}\\s*(?:x\\s*)?)?(?:${uniqueTerms.join("|")}))\\b`,
+    "i",
+  );
+
+  // Strip "lấy", "mua", "đặt", "order" connector right before product
+  const connectorSplit = part.split(/\s+(?:lấy|lay|mua|đặt|dat|order|lên đơn|len don)\s+/i);
+  if (connectorSplit.length === 2 && connectorSplit[0].trim() && connectorSplit[1].trim()) {
+    return [connectorSplit[0].trim(), connectorSplit[1].trim()];
+  }
+
+  // Split around "gửi về", "giao về", "giao tới", "giao đến", "địa chỉ"
+  const addrSplit = part.split(/\s+(?:gửi về|gui ve|giao về|giao ve|giao tới|giao toi|giao đến|giao den)\s+/i);
+  if (addrSplit.length === 2 && addrSplit[0].trim() && addrSplit[1].trim()) {
+    return [addrSplit[0].trim(), addrSplit[1].trim()];
+  }
+
+  // If address cues precede the product cue inside the same string (e.g. "12 Cầu Giấy HN 1 bộ S003 đen L")
+  if (looksLikeAddress(part)) {
+    const m = norm.match(triggerRegex);
+    if (m && m.index !== undefined && m.index > 3) {
+      // Find corresponding boundary in original text by counting words before m.index
+      const prefixWords = norm.slice(0, m.index).trim().split(/\s+/).filter(Boolean).length;
+      const origWords = part.trim().split(/\s+/);
+      if (prefixWords > 0 && prefixWords < origWords.length) {
+        const left = origWords.slice(0, prefixWords).join(" ");
+        const right = origWords.slice(prefixWords).join(" ");
+        if (looksLikeAddress(left)) {
+          return [left, right];
+        }
+      }
+    }
+  }
+
+  return [part];
+}
+
+function stripNoiseKeywords(
+  s: string,
+  phoneRaw: string,
+  shipRaw: string[],
+  stripSize = true,
+): string {
+  let out = s;
+  if (phoneRaw) out = out.replace(phoneRaw, " ");
+  for (const sr of shipRaw) out = out.replace(sr, " ");
+  if (stripSize) {
+    out = out.replace(
+      /(?:^|[\s,.\-:/(])(?:size|sz)\s*[:=\-]?\s*(?:s|m|l|xl|xxl|free\s*size|freesize|fs|oversize|os)(?=$|[\s,.\-:/),])/gi,
+      " ",
+    );
+  }
+  out = out
+    .replace(
+      /(?:^|[\s,.\-:/(])(?:đã\s*ck|da\s*ck|đã\s*chuyển\s*khoản|da\s*chuyen\s*khoan|đã\s*thanh\s*toán|da\s*thanh\s*toan|đã\s*tt|da\s*tt|chưa\s*tt|chua\s*tt|chưa\s*thanh\s*toán|chua\s*thanh\s*toan|cod|thu\s*hộ|thu\s*ho|chuyển\s*khoản|chuyen\s*khoan|ck|tiền\s*mặt|tien\s*mat|ghtk|ghn|giao\s*hàng\s*nhanh|giao\s*hàng\s*tiết\s*kiệm|spx|viettel\s*post|vtp|grab|free\s*ship|freeship|miễn\s*ship)(?=$|[\s,.\-:/),])/gi,
+      " ",
+    )
+    .replace(/(?:^|[\s,.\-:/(])\d+(?:[.,]\d+)?\s*(?:k|đ|vnd)(?=$|[\s,.\-:/),])/gi, " ")
+    .replace(/^[\s,.\-:/]+|[\s,.\-:/]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return out;
 }
 
 export function parseOrderMessage(
@@ -540,7 +757,6 @@ export function parseOrderMessage(
     context.defaultChannel,
   );
 
-  // Extract explicit labeled lines first
   let customerName = "";
   let address = "";
   let shippingNote = providerNote;
@@ -553,77 +769,157 @@ export function parseOrderMessage(
     .filter(Boolean);
 
   for (const line of lines) {
-    const normLine = normalizeTextVi(line);
-
-    const nameLabel = line.match(/^(?:tên|ten|khách|khach|kh|người nhận|nguoi nhan)\s*[:=\-]\s*(.+)$/i);
+    // Handle explicit labeled lines
+    const nameLabel = line.match(
+      /^(?:tên|ten|khách|khach|kh|người nhận|nguoi nhan|họ tên|ho ten)\s*[:=\-]\s*(.+)$/i,
+    );
     if (nameLabel) {
-      customerName = nameLabel[1].trim();
+      let val = nameLabel[1].trim();
+      if (phoneRaw) val = val.replace(phoneRaw, "").trim();
+      val = val.replace(/(?:sđt|sdt|đt|phone)\s*[:=\-]?.*$/i, "").replace(/[\s,\-]+$/, "").trim();
+      if (val) customerName = val;
       continue;
     }
 
-    const addrLabel = line.match(/^(?:địa chỉ|dia chi|đc|dc|giao đến|giao tới)\s*[:=\-]\s*(.+)$/i);
+    const addrLabel = line.match(
+      /^(?:địa chỉ|dia chi|đc|dc|giao đến|giao tới|noi nhan|nơi nhận)\s*[:=\-]\s*(.+)$/i,
+    );
     if (addrLabel) {
       address = addrLabel[1].trim();
       continue;
     }
 
-    const noteLabel = line.match(/^(?:ghi chú|ghi chu|note|lưu ý|luu y)\s*[:=\-]\s*(.+)$/i);
+    const noteLabel = line.match(
+      /^(?:ghi chú|ghi chu|note|lưu ý|luu y)\s*[:=\-]\s*(.+)$/i,
+    );
     if (noteLabel) {
-      shippingNote = [shippingNote, noteLabel[1].trim()].filter(Boolean).join(" · ");
+      shippingNote = [shippingNote, noteLabel[1].trim()]
+        .filter(Boolean)
+        .join(" · ");
       continue;
     }
 
-    if (/^(?:sđt|sdt|đt|dt|phone|điện thoại|dien thoai)\s*[:=\-]/i.test(line)) {
+    const itemLabel = line.match(
+      /^(?:sản phẩm|san pham|sp|đơn|don|hàng|hang|mặt hàng|mat hang|mua|lấy)\s*[:=\-]\s*(.+)$/i,
+    );
+    const workingLine = itemLabel ? itemLabel[1].trim() : line;
+
+    if (
+      !itemLabel &&
+      /^(?:sđt|sdt|đt|dt|phone|điện thoại|dien thoai)\s*[:=\-]/i.test(line)
+    ) {
+      // Still check if anything else was after phone on same line
+      const rest = stripNoiseKeywords(
+        line.replace(/^(?:sđt|sdt|đt|dt|phone|điện thoại|dien thoai)\s*[:=\-]/i, ""),
+        phoneRaw,
+        shipRaw,
+      );
+      if (rest) remainingSegments.push(rest);
       continue;
     }
 
-    if (/^(?:ship|phí ship|phi ship|thanh toán|thanh toan|tt|kênh|kenh|vận chuyển|van chuyen)\s*[:=\-]/i.test(line)) {
+    if (
+      !itemLabel &&
+      /^(?:ship|phí ship|phi ship|thanh toán|thanh toan|tt|kênh|kenh|vận chuyển|van chuyen)\s*[:=\-]/i.test(
+        line,
+      )
+    ) {
       continue;
     }
 
-    // Split inline delimiters like " - " or " | " or " + " or ","
-    const parts = line
+    // Split by " | ", " — ", " - ", " + "
+    const parts = workingLine
       .split(/\s*(?:\||—|\s-\s|\+)\s*/)
       .map((p) => p.trim())
       .filter(Boolean);
 
-    for (const part of parts) {
-      // Check if part contains multiple items separated by comma
-      const subParts = part.split(/\s*,\s*/).map((s) => s.trim()).filter(Boolean);
-      // Rejoin address commas if part looks like an address without product cues
-      const partHasProduct = detectProductInSegment(part, context, knownSkus).matched;
-      if (partHasProduct && subParts.length > 1) {
-        for (const sp of subParts) {
-          const prodCheck = detectProductInSegment(sp, context, knownSkus);
-          if (prodCheck.matched) {
-            itemSegments.push(sp);
+    for (const rawPart of parts) {
+      // Split around phone number if text exists before/after it on the same part
+      const phoneSplitParts =
+        phoneRaw && rawPart.includes(phoneRaw)
+          ? rawPart
+              .split(phoneRaw)
+              .map((p) => p.replace(/^[\s,.\-:]+|[\s,.\-:]+$/g, "").trim())
+              .filter(Boolean)
+          : [rawPart];
+
+      for (const phonePart of phoneSplitParts) {
+        // Separate mixed address/name + product chunks if written without " - "
+        const subChunks = splitMixedProductSegment(
+          phonePart,
+          knownSkus,
+          context.comboRules,
+        );
+
+        for (const chunk of subChunks) {
+        const commaParts = chunk
+          .split(/\s*,\s*/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+
+        if (commaParts.length > 1) {
+          // Check which comma-parts have product cues vs address/name
+          const productFlags = commaParts.map(
+            (sp) => detectProductInSegment(sp, context, knownSkus).matched,
+          );
+          const anyProduct = productFlags.some(Boolean);
+
+          if (anyProduct) {
+            // Re-group consecutive non-product parts into a single remainingSegment (preserves "12 Cầu Giấy, Hà Nội"!)
+            let nonProdBuffer: string[] = [];
+            const flushNonProd = () => {
+              if (nonProdBuffer.length > 0) {
+                remainingSegments.push(nonProdBuffer.join(", "));
+                nonProdBuffer = [];
+              }
+            };
+
+            for (let idx = 0; idx < commaParts.length; idx++) {
+              if (productFlags[idx]) {
+                flushNonProd();
+                itemSegments.push(commaParts[idx]);
+              } else {
+                nonProdBuffer.push(commaParts[idx]);
+              }
+            }
+            flushNonProd();
           } else {
-            remainingSegments.push(sp);
+            // Keep comma-joined string intact unless phone/name separates them
+            remainingSegments.push(chunk);
+          }
+        } else {
+          const check = detectProductInSegment(chunk, context, knownSkus);
+          if (check.matched) {
+            itemSegments.push(chunk);
+          } else {
+            remainingSegments.push(chunk);
           }
         }
-      } else if (partHasProduct) {
-        itemSegments.push(part);
-      } else {
-        remainingSegments.push(part);
       }
     }
   }
+}
 
-  // Parse items from itemSegments
+  // Parse items from itemSegments (supporting SKU inheritance across shorthand items)
   const items: ParsedOrderItemDraft[] = [];
+  let lastSeenSku = "";
   for (const seg of itemSegments) {
-    const prod = detectProductInSegment(seg, context, knownSkus);
+    const prod = detectProductInSegment(seg, context, knownSkus, lastSeenSku);
     if (!prod.matched) continue;
+    if (prod.sku) lastSeenSku = prod.sku;
+
+    // Strip trailing shipping/payment noise before reading color/size/quantity
+    const itemClean = stripNoiseKeywords(seg, phoneRaw, shipRaw, false);
 
     const skuColors = latestInv
       .filter((r) => !prod.sku || r.sku.toUpperCase() === prod.sku.toUpperCase())
       .map((r) => r.color);
     const color = detectColorInSegment(
-      seg,
+      itemClean,
       skuColors.length > 0 ? skuColors : inventoryColors,
     );
-    const size = detectSizeInSegment(seg, knownSkus);
-    const quantity = detectQuantityInSegment(seg, knownSkus);
+    const size = detectSizeInSegment(itemClean, knownSkus, false);
+    const quantity = detectQuantityInSegment(itemClean, knownSkus);
 
     const missing: string[] = [];
     if (!prod.sku) missing.push("Mã SKU");
@@ -645,14 +941,26 @@ export function parseOrderMessage(
     });
   }
 
-  // Fallback: if items are missing size or color (e.g. written on a separate line or reply),
-  // scan remainingSegments that look like pure size/color tokens
+  // Fallback for separate-line size/color (strict matching so addresses/names don't falsely trigger!)
   const consumedRemainingIndices = new Set<number>();
   if (items.some((it) => !it.size || !it.color)) {
     for (let i = 0; i < remainingSegments.length; i++) {
       const rem = remainingSegments[i];
-      const remSize = detectSizeInSegment(rem, knownSkus);
-      const remColor = detectColorInSegment(rem, inventoryColors);
+      if (looksLikeAddress(rem)) continue;
+
+      const remWordCount = rem
+        .replace(/\b(?:size|sz|co|màu|mau)\b/gi, "")
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean).length;
+      if (remWordCount > 4) continue;
+
+      const remSize = detectSizeInSegment(rem, knownSkus, true);
+      const isExplicitColorHint =
+        /^(?:màu|mau)\b/i.test(rem) || remWordCount <= 2;
+      const remColor = isExplicitColorHint
+        ? detectColorInSegment(rem, inventoryColors)
+        : "";
       let used = false;
 
       if (remSize) {
@@ -671,12 +979,7 @@ export function parseOrderMessage(
           }
         }
       }
-      // If the remaining segment is only size/color info (not an address/name), don't treat it as name/address
-      if (
-        used &&
-        !looksLikeAddress(rem) &&
-        rem.replace(/\b(?:size|sz|co|màu|mau)\b/gi, "").trim().split(/\s+/).length <= 3
-      ) {
+      if (used) {
         consumedRemainingIndices.add(i);
       }
     }
@@ -692,44 +995,45 @@ export function parseOrderMessage(
     }
   }
 
-  // Infer customerName & address from remainingSegments if not explicitly labeled
+  // Infer customerName & address from remainingSegments
   const cleanedCandidates = remainingSegments
     .filter((_, idx) => !consumedRemainingIndices.has(idx))
-    .map((seg) => {
-      let s = seg;
-      if (phoneRaw) s = s.replace(phoneRaw, " ");
-      for (const sr of shipRaw) s = s.replace(sr, " ");
-      // Remove payment / shipping keywords & standalone size declarations
-      s = s
-        .replace(/\b(?:size|sz)\s*[:=\-]?\s*(?:s|m|l|xl|xxl|free\s*size|freesize|fs|oversize|os)\b/gi, " ")
-        .replace(/\b(đã\s*ck|da\s*ck|đã\s*chuyển\s*khoản|đã\s*thanh\s*toán|đã\s*tt|chưa\s*tt|chưa\s*thanh\s*toán|cod|chuyển\s*khoản|ck|tiền\s*mặt|ghtk|ghn|spx|viettel\s*post|vtp|grab|free\s*ship|freeship)\b/gi, " ")
-        .replace(/\b\d+(?:[.,]\d+)?\s*(?:k|đ|vnd)\b/gi, " ")
-        .replace(/^[\s,.\-:/]+|[\s,.\-:/]+$/g, "")
-        .replace(/\s+/g, " ")
-        .trim();
-      return s;
-    })
+    .map((seg) => stripNoiseKeywords(seg, phoneRaw, shipRaw))
     .filter((s) => s.length >= 2);
 
+  const addressParts: string[] = [];
   for (const cand of cleanedCandidates) {
-    if (!address && looksLikeAddress(cand)) {
-      address = cand;
-    } else if (!customerName && cand.split(" ").length <= 6 && !/\d{4,}/.test(cand)) {
+    // Handle case where phone appeared inline between name and address: "Chị Lan 0912345678 12 Cầu Giấy"
+    if (!customerName && looksLikeAddress(cand)) {
+      addressParts.push(cand);
+    } else if (
+      !customerName &&
+      cand.split(/\s+/).length <= 6 &&
+      !/\d{3,}/.test(cand)
+    ) {
       customerName = cand;
-    } else if (!address) {
-      address = cand;
+    } else {
+      addressParts.push(cand);
     }
   }
 
-  // If customerName still empty, check if phone appeared inline with name before phone
+  if (!address && addressParts.length > 0) {
+    address = addressParts.join(", ");
+  }
+
+  // If customerName still empty, inspect text right before phone
   if (!customerName && phoneRaw) {
     const beforePhone = text.split(phoneRaw)[0]?.trim() || "";
     const lastLineBefore = beforePhone.split(/\r?\n/).pop()?.trim() || "";
     const cleanedName = lastLineBefore
-      .replace(/^(?:tên|ten|khách|khach|kh)\s*[:=\-]\s*/i, "")
+      .replace(/^(?:tên|ten|khách|khach|kh|người nhận)\s*[:=\-]\s*/i, "")
       .replace(/[\s,.\-:]+$/, "")
       .trim();
-    if (cleanedName && cleanedName.split(" ").length <= 6 && !looksLikeAddress(cleanedName)) {
+    if (
+      cleanedName &&
+      cleanedName.split(/\s+/).length <= 6 &&
+      !looksLikeAddress(cleanedName)
+    ) {
       customerName = cleanedName;
     }
   }
@@ -755,7 +1059,9 @@ export function parseOrderMessage(
 
   const warnings: string[] = [];
   if (items.some((it) => it.complete && it.unitPrice === 0)) {
-    warnings.push("Một số sản phẩm chưa có giá trong bảng giá (đang tạm tính 0đ).");
+    warnings.push(
+      "Một số sản phẩm chưa có giá trong bảng giá (đang tạm tính 0đ).",
+    );
   }
 
   return {
