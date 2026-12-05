@@ -335,5 +335,64 @@ test("parseOrderMessage enforces strict price-by-name matching and reports expli
   assert.ok(missingRetail.missingFields.some((f) => f.includes("Không tìm thấy giá riêng")));
 });
 
+test("parseOrderMessage resolves bare S001 to 'Set ba lỗ chân váy' and bare S002 to 'Full set'", () => {
+  const realCatalogCtx = {
+    ...mockContext,
+    catalogRows: [
+      { id: 1, sku: "S001", name: "Set ba lỗ chân váy", price: 320000 },
+      { id: 2, sku: "S001", name: "Ba lỗ", price: 160000 },
+      { id: 3, sku: "S001", name: "Chân váy", price: 170000 },
+      { id: 4, sku: "S002", name: "Full set", price: 380000 },
+      { id: 5, sku: "S002", name: "Áo", price: 200000 },
+      { id: 6, sku: "S002", name: "Quần", price: 200000 },
+      { id: 7, sku: "S002", name: "Bra", price: 150000 },
+    ],
+    comboRules: [
+      {
+        sku: "S001",
+        name: "SET ba lỗ - chân váy",
+        fullSetLabel: "Set ba lỗ chân váy",
+        components: [
+          { name: "Ba lỗ", key: "ao", deductInFullSet: true, keywords: ["ba lo", "ao"] },
+          { name: "Chân váy", key: "chan-vay", deductInFullSet: true, keywords: ["chan vay", "vay"] },
+        ],
+      },
+      {
+        sku: "S002",
+        name: "SET yoga (Áo · Quần · Bra)",
+        fullSetLabel: "Full set",
+        components: [
+          { name: "Áo", key: "ao", deductInFullSet: true, keywords: ["ao"] },
+          { name: "Quần", key: "quan", deductInFullSet: true, keywords: ["quan"] },
+          { name: "Bra", key: "bra", deductInFullSet: false, keywords: ["bra"] },
+        ],
+      },
+    ],
+  };
+
+  // Bare S001 (even if legacy combo rule has "Full set") -> resolves to "Set ba lỗ chân váy"
+  const s001Draft = parseOrderMessage(
+    "Chị Lan 0912.345.678 - 12 Cầu Giấy, Hà Nội - S001 đen M",
+    realCatalogCtx,
+  );
+  assert.equal(s001Draft.items[0].sku, "S001");
+  assert.equal(s001Draft.items[0].productName, "Set ba lỗ chân váy");
+  assert.equal(s001Draft.items[0].unitPrice, 320000);
+  assert.equal(s001Draft.items[0].priceMatched, true);
+  assert.deepEqual(s001Draft.missingFields, []);
+
+  // Bare S002 -> resolves to "Full set"
+  const s002Draft = parseOrderMessage(
+    "Chị Mai 0988111222 - 22 Lê Lợi, Q1, HCM - S002 đen L",
+    realCatalogCtx,
+  );
+  assert.equal(s002Draft.items[0].sku, "S002");
+  assert.equal(s002Draft.items[0].productName, "Full set");
+  assert.equal(s002Draft.items[0].unitPrice, 380000);
+  assert.equal(s002Draft.items[0].priceMatched, true);
+  assert.deepEqual(s002Draft.missingFields, []);
+});
+
+
 
 

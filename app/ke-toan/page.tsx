@@ -308,7 +308,7 @@ const DEFAULT_COMBO_RULES: ComboRule[] = [
   {
     sku: "S001",
     name: "SET ba lỗ - chân váy",
-    fullSetLabel: "Full set",
+    fullSetLabel: "Set ba lỗ chân váy",
     components: [
       { name: "Ba lỗ", key: "ao", deductInFullSet: true, keywords: ["ba lo", "ao"] },
       { name: "Chân váy", key: "chan-vay", deductInFullSet: true, keywords: ["chan vay", "vay"] },
@@ -763,13 +763,23 @@ export default function KeToan() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify(withMonth),
       });
-      const result = await response.json();
+      const rawText = await response.text();
+      let result: Record<string, unknown> = {};
+      try {
+        result = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+      } catch {
+        result = {};
+      }
       if (!response.ok) {
         if (response.status === 423 || result.code === "PAST_MONTH_LOCKED") {
           setPeriodUnlocked(false);
           setUnlockOpen(true);
         }
-        throw new Error(result.error);
+        throw new Error(
+          typeof result.error === "string" && result.error
+            ? result.error
+            : `Lỗi lưu dữ liệu (HTTP ${response.status}).`,
+        );
       }
       toast.success(success);
       await load();
@@ -2967,7 +2977,7 @@ function CreateOrderDialog({
   const defaultDate =
     order?.orderDate.slice(0, 10) ||
     (selectedMonth === currentMonthKey()
-      ? new Date().toISOString().slice(0, 10)
+      ? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh" }).format(new Date())
       : `${selectedMonth}-01`);
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState(1);
@@ -3048,15 +3058,16 @@ function CreateOrderDialog({
       ? data.settings.comboRules
       : DEFAULT_COMBO_RULES;
   const setDefinitions: Record<string, string[]> = {
-    S001: ["Full set", "Ba lỗ", "Chân váy"],
+    S001: ["Set ba lỗ chân váy", "Ba lỗ", "Chân váy"],
     S002: ["Full set", "Áo", "Quần", "Bra"],
     S003: ["Full set", "Áo", "Quần"],
   };
   for (const rule of rules) {
-    setDefinitions[rule.sku] = [
-      rule.fullSetLabel || "Full set",
-      ...rule.components.map((c) => c.name),
-    ];
+    const label =
+      rule.sku.toUpperCase() === "S001" && (!rule.fullSetLabel || rule.fullSetLabel === "Full set")
+        ? "Set ba lỗ chân váy"
+        : rule.fullSetLabel || "Full set";
+    setDefinitions[rule.sku] = [label, ...rule.components.map((c) => c.name)];
   }
   const choicesMap = new Map(
     rawChoices.map((choice) => [catalogIdentityKey(choice.sku, choice.name), choice]),
@@ -3074,12 +3085,19 @@ function CreateOrderDialog({
       data.products.find((p) => p.sku === sku)?.salePrice ??
       0;
     for (const comp of components) {
+      const compPriceKey = productPriceKey(sku, comp, rules);
+      const alreadyHasSameKey = [...choicesMap.values()].some(
+        (existing) =>
+          existing.sku.trim().toUpperCase() === sku.trim().toUpperCase() &&
+          productPriceKey(existing.sku, existing.name, rules) === compPriceKey,
+      );
+      if (alreadyHasSameKey) continue;
       const key = catalogIdentityKey(sku, comp);
       if (!choicesMap.has(key)) {
         const compPrice =
           data.catalogRows.find(
-            (r) => productPriceKey(r.sku, r.name, rules) === productPriceKey(sku, comp, rules),
-          )?.price ?? (comp === "Full set" ? defaultPrice : 0);
+            (r) => productPriceKey(r.sku, r.name, rules) === compPriceKey,
+          )?.price ?? (compPriceKey === `${sku}:full-set` ? defaultPrice : 0);
         choicesMap.set(key, { sku, name: comp, price: compPrice });
       }
     }
@@ -3486,22 +3504,64 @@ function CreateOrderDialog({
         )}
 
         <ActionForm
+          noValidate
           showSubmit={step === 3}
           submitLabel={order ? "Lưu thay đổi" : "Lưu đơn hàng"}
           onSubmit={async (form) => {
-            if (!items.length)
-              throw new Error("Hãy thêm ít nhất một sản phẩm vào đơn hàng.");
+            const cleanOrderDate = String(form.get("orderDate") ?? orderDate ?? "").trim();
+            const cleanCustomerName = String(form.get("customerName") ?? customerName ?? "").trim();
+            const cleanPhone = String(form.get("phone") ?? phone ?? "")
+              .trim()
+              .replace(/[\s.\-()]/g, "")
+              .replace(/^\+84/, "0");
+            const cleanAddress = String(form.get("address") ?? address ?? "").trim();
+            const cleanProvider = String(
+              form.get("shippingProvider") ?? shippingProvider ?? data.settings.shippingProviders[0]?.name ?? "",
+            ).trim();
+
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanOrderDate)) {
+              setStep(1);
+              throw new Error("Hãy chọn ngày đặt hàng hợp lệ ở Bước 1.");
+            }
+            if (!cleanCustomerName) {
+              setStep(1);
+              throw new Error("Hãy nhập tên khách hàng ở Bước 1.");
+            }
+            if (!/^0\d{8,10}$/.test(cleanPhone)) {
+              setStep(1);
+              throw new Error("Hãy nhập đúng số điện thoại (VD: 0912345678) ở Bước 1.");
+            }
+            if (!cleanAddress) {
+              setStep(1);
+              throw new Error("Hãy nhập địa chỉ giao hàng ở Bước 1.");
+            }
+            if (!items.length) {
+              setStep(2);
+              throw new Error("Hãy thêm ít nhất một sản phẩm vào đơn hàng ở Bước 2.");
+            }
+            const badPrice = items
+              .map((item) => resolveCartItemPrice(item))
+              .find((priceInfo) => !priceInfo.matched);
+            if (badPrice) {
+              setStep(2);
+              throw new Error(badPrice.error || "Có sản phẩm chưa khớp đúng giá theo tên.");
+            }
+            if (!cleanProvider) {
+              setStep(3);
+              throw new Error("Hãy chọn đơn vị vận chuyển ở Bước 3.");
+            }
+
             const first = items[0];
             await post(
               {
                 action: order ? "updateManualOrder" : "createOrder",
                 orderId: order?.id,
                 order: {
-                  customerName: form.get("customerName"),
-                  phone: form.get("phone"),
-                  address: form.get("address"),
+                  customerName: cleanCustomerName,
+                  phone: cleanPhone,
+                  address: cleanAddress,
                   salesChannel: channel,
-                  shippingProvider: form.get("shippingProvider"),
+                  shippingProvider: cleanProvider,
                   trackingCode: form.get("trackingCode"),
                   shippingFee: Number(form.get("shippingFee")) || 0,
                   shippingNote: form.get("shippingNote"),
@@ -3512,7 +3572,7 @@ function CreateOrderDialog({
                   size: first.size,
                   quantity: first.quantity,
                   items,
-                  orderDate: form.get("orderDate"),
+                  orderDate: cleanOrderDate,
                   deliveryStatus: form.get("deliveryStatus"),
                   paymentStatus: form.get("paymentStatus"),
                   paymentMethod: form.get("paymentMethod"),
@@ -3560,9 +3620,6 @@ function CreateOrderDialog({
                 type="date"
                 value={orderDate}
                 onChange={(event) => setOrderDate(event.target.value)}
-                min={`${selectedMonth}-01`}
-                max={`${selectedMonth}-31`}
-                required
               />
             </Field>
             <Field label="Khách hàng">
@@ -3570,7 +3627,6 @@ function CreateOrderDialog({
                 name="customerName"
                 value={customerName}
                 onChange={(event) => setCustomerName(event.target.value)}
-                required
               />
             </Field>
           </Row>
@@ -3583,7 +3639,6 @@ function CreateOrderDialog({
                 value={phone}
                 onChange={(event) => setPhone(event.target.value)}
                 placeholder="Ví dụ: 0912345678"
-                required
               />
             </Field>
             <Field label="Địa chỉ giao hàng">
@@ -3592,7 +3647,6 @@ function CreateOrderDialog({
                 value={address}
                 onChange={(event) => setAddress(event.target.value)}
                 placeholder="Số nhà, đường, phường/xã, tỉnh/thành"
-                required
               />
             </Field>
           </Row>
@@ -3607,7 +3661,19 @@ function CreateOrderDialog({
                 onChange={(event) => {
                   const value = event.target.value;
                   setProductSearch(value);
-                  const selected = choices.find((choice) => `${choice.sku} · ${choice.name}` === value || choice.sku.toLocaleLowerCase("vi") === value.trim().toLocaleLowerCase("vi"));
+                  const trimmedLower = value.trim().toLocaleLowerCase("vi");
+                  const selected =
+                    choices.find((choice) => `${choice.sku} · ${choice.name}` === value) ||
+                    choices.find(
+                      (choice) =>
+                        choice.sku.trim().toLocaleLowerCase("vi") === trimmedLower &&
+                        productPriceKey(choice.sku, choice.name, rules) ===
+                          `${choice.sku.trim().toUpperCase()}:full-set`,
+                    ) ||
+                    choices.find(
+                      (choice) =>
+                        choice.sku.trim().toLocaleLowerCase("vi") === trimmedLower,
+                    );
                   setProductKey(selected ? `${selected.sku}|||${selected.name}` : "");
                   setColor("");
                   setSize("");
@@ -6287,12 +6353,14 @@ function ActionForm({
   submitLabel = "Lưu",
   danger = false,
   showSubmit = true,
+  noValidate = false,
 }: {
   onSubmit: (f: FormData) => Promise<void>;
   children: React.ReactNode;
   submitLabel?: string;
   danger?: boolean;
   showSubmit?: boolean;
+  noValidate?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   async function submit(e: FormEvent<HTMLFormElement>) {
@@ -6310,6 +6378,7 @@ function ActionForm({
   }
   return (
     <form
+      noValidate={noValidate}
       onSubmit={submit}
       className="grid gap-4 border-t pt-4 first:border-0 first:pt-0"
     >

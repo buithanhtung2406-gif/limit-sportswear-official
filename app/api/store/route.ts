@@ -301,7 +301,7 @@ const DEFAULT_COMBO_RULES: ComboRule[] = [
   {
     sku: "S001",
     name: "SET ba lỗ - chân váy",
-    fullSetLabel: "Full set",
+    fullSetLabel: "Set ba lỗ chân váy",
     components: [
       { name: "Ba lỗ", key: "ao", deductInFullSet: true, keywords: ["ba lo", "ao"] },
       { name: "Chân váy", key: "chan-vay", deductInFullSet: true, keywords: ["chan vay", "vay"] },
@@ -494,6 +494,11 @@ function normalizeState(state: StoreState) {
       state.settings.comboRules.push(structuredClone(def));
     }
   }
+  for (const r of state.settings.comboRules) {
+    if (r.sku.trim().toUpperCase() === "S001" && (!r.fullSetLabel || r.fullSetLabel === "Full set")) {
+      r.fullSetLabel = "Set ba lỗ chân váy";
+    }
+  }
   const comboRules = state.settings.comboRules;
   const comboRuleMap = new Map(comboRules.map((r) => [r.sku.toUpperCase(), r]));
 
@@ -554,9 +559,10 @@ function normalizeState(state: StoreState) {
   });
 
   for (const rule of comboRules) {
+    const ruleSkuUpper = rule.sku.trim().toUpperCase();
     const hasRuleInStore =
-      state.catalogRows.some((row) => row.sku === rule.sku) ||
-      state.inventoryRows.some((row) => row.sku === rule.sku);
+      state.catalogRows.some((row) => row.sku.trim().toUpperCase() === ruleSkuUpper) ||
+      state.inventoryRows.some((row) => row.sku.trim().toUpperCase() === ruleSkuUpper);
     if (hasRuleInStore) {
       for (const component of rule.components) {
         const componentKey = productPriceKey(rule.sku, component.name, comboRules);
@@ -1210,7 +1216,7 @@ function catalogPrice(
   if (priceKeyMatch) return priceKeyMatch.price;
 
   const sameSkuRows = state.catalogRows.filter(
-    (row) => row.sku === sku.trim().toUpperCase(),
+    (row) => row.sku.trim().toUpperCase() === sku.trim().toUpperCase(),
   );
   if (sameSkuRows.length > 1)
     throw new Error(
@@ -1473,7 +1479,8 @@ function validatedOrderInput(input: OrderInput) {
   const productName = text(input.productName);
   const color = text(input.color);
   const size = displaySize(text(input.size));
-  const phone = text(input.phone);
+  const rawPhone = text(input.phone);
+  const phone = rawPhone.replace(/[\s.\-()]/g, "").replace(/^\+84/, "0");
   const address = text(input.address);
   const shippingProvider = text(input.shippingProvider);
   const shippingNote = text(input.shippingNote).slice(0, 300);
@@ -1493,7 +1500,7 @@ function validatedOrderInput(input: OrderInput) {
     throw new Error(
       "Vui lòng nhập đủ khách hàng, số điện thoại, địa chỉ, sản phẩm, màu, size và số lượng.",
     );
-  if (!/^0\d{8,10}$/.test(phone.replace(/\s/g, "")))
+  if (!/^0\d{8,10}$/.test(phone))
     throw new Error("Số điện thoại chưa đúng định dạng.");
   if (
     !["Thẻ", "Tiền mặt", "Chuyển khoản", "COD"].includes(paymentMethod) ||

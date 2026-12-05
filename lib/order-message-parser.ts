@@ -569,7 +569,12 @@ function getComponentDefinitions(
   for (const row of skuCatalogRows) {
     const normName = normalizeTextVi(row.name);
     if (!normName) continue;
-    if (/\b(full\s*set|fullset|ca bo|nguyen bo)\b/.test(normName)) continue;
+    if (
+      /\b(full\s*set|fullset|ca bo|nguyen bo)\b/.test(normName) ||
+      parserProductPriceKey(row.sku, row.name, rules) === `${upperSku}:full-set`
+    ) {
+      continue;
+    }
     if (!existingKeywords.has(normName)) {
       defs.push({ name: row.name, keywords: [normName] });
       existingKeywords.add(normName);
@@ -664,37 +669,60 @@ function parserProductPriceKey(
     (r) => r.sku.trim().toUpperCase() === sku,
   );
   if (currentRule) {
-    const isFullSet =
+    if (sku === "S002" && (name.includes("bra") || name === "bra")) {
+      return "S002:bra";
+    }
+    const fullSetSlug = normalizeTextVi(currentRule.fullSetLabel || "Full set")
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+    if (
       !name ||
-      name.includes("full set") ||
-      (name.includes("set") &&
-        !currentRule.components.some((c) => {
-          const compNorm = normalizeTextVi(c.name).replace(/[^a-z0-9]+/g, " ").trim();
-          return compNorm && name.includes(compNorm);
-        }));
-    if (isFullSet) return `${currentRule.sku}:full-set`;
-    for (const comp of currentRule.components) {
+      name === "set" ||
+      (fullSetSlug && name === fullSetSlug) ||
+      name.includes("full set")
+    ) {
+      return `${currentRule.sku}:full-set`;
+    }
+    const matchedComps = currentRule.components.filter((comp) => {
       const compNorm = normalizeTextVi(comp.name).replace(/[^a-z0-9]+/g, " ").trim();
-      if (compNorm && name.includes(compNorm)) return `${currentRule.sku}:${comp.key}`;
-      for (const kw of comp.keywords || []) {
-        const kwNorm = normalizeTextVi(kw).replace(/[^a-z0-9]+/g, " ").trim();
-        if (kwNorm && name.includes(kwNorm)) return `${currentRule.sku}:${comp.key}`;
+      if (comp.keywords && comp.keywords.length > 0) {
+        return comp.keywords.some((kw) => {
+          const kwNorm = normalizeTextVi(kw).replace(/[^a-z0-9]+/g, " ").trim();
+          return Boolean(kwNorm && name.includes(kwNorm));
+        });
       }
+      return Boolean(compNorm && name.includes(compNorm));
+    });
+    if (matchedComps.length > 1) {
+      return `${currentRule.sku}:full-set`;
+    }
+    if (matchedComps.length === 1) {
+      return `${currentRule.sku}:${matchedComps[0].key}`;
+    }
+    if (name.includes("set")) {
+      return `${currentRule.sku}:full-set`;
     }
   }
   if (sku === "S001") {
-    if (name.includes("full set") || name.includes("set ba lo")) return "S001:full-set";
+    if (
+      !name ||
+      name.includes("full set") ||
+      name.includes("set ba lo") ||
+      (name.includes("set") && name.includes("tennis"))
+    )
+      return "S001:full-set";
     if (name.includes("chan vay") || name === "vay") return "S001:chan-vay";
     if (name.includes("ba lo") || name.includes("ao")) return "S001:ao";
   }
   if (sku === "S002") {
-    if (name.includes("full set") || name.includes("set yoga")) return "S002:full-set";
+    if (!name || name.includes("full set") || name.includes("set yoga")) return "S002:full-set";
     if (name.includes("bra")) return "S002:bra";
     if (name.includes("quan")) return "S002:quan";
     if (name.includes("ao")) return "S002:ao";
   }
   if (sku === "S003") {
-    if (name.includes("full set") || name.includes("set")) return "S003:full-set";
+    if (!name || name.includes("full set") || (name.includes("set") && !name.includes("ao") && !name.includes("quan")))
+      return "S003:full-set";
     if (name.includes("quan")) return "S003:quan";
     if (name.includes("ao")) return "S003:ao";
   }
@@ -889,6 +917,14 @@ function detectProductInSegment(
   // 2. Detect component / item type
   const rules = context.comboRules || [];
   const rule = rules.find((r) => r.sku.toUpperCase() === resolvedSku);
+  const defaultSetLabel =
+    resolvedSku === "S001"
+      ? rule?.fullSetLabel && rule.fullSetLabel !== "Full set"
+        ? rule.fullSetLabel
+        : "Set ba lỗ chân váy"
+      : resolvedSku === "S002"
+        ? "Full set"
+        : rule?.fullSetLabel || "Full set";
 
   let productName = "";
   let hasExplicitKeyword = false;
@@ -902,7 +938,7 @@ function detectProductInSegment(
     hasExplicitComponentOrSet = true;
     hasExplicitRetailComponent = true;
   } else if (/\b(full\s*set|fullset|ca bo|nguyen bo|bo|set)\b/.test(norm)) {
-    productName = rule?.fullSetLabel || "Full set";
+    productName = defaultSetLabel;
     hasExplicitKeyword = true;
     hasExplicitComponentOrSet = true;
   }
@@ -924,17 +960,26 @@ function detectProductInSegment(
       if (catForSku.length === 1) {
         productName = catForSku[0].name;
       } else if (catForSku.length > 1) {
-        const full = catForSku.find((c) =>
-          normalizeTextVi(c.name).includes("full"),
+        const fullSetRows = catForSku.filter(
+          (c) =>
+            parserProductPriceKey(c.sku, c.name, rules) ===
+            `${resolvedSku}:full-set`,
         );
-        if (full) {
-          productName = full.name;
+        const preferred =
+          resolvedSku === "S001"
+            ? fullSetRows.find((c) => normalizeTextVi(c.name).includes("set ba lo")) ||
+              fullSetRows[0]
+            : fullSetRows.find((c) => normalizeTextVi(c.name).includes("full")) ||
+              fullSetRows[0] ||
+              catForSku.find((c) => normalizeTextVi(c.name).includes("full"));
+        if (preferred) {
+          productName = preferred.name;
         } else if (rule) {
-          productName = rule.fullSetLabel || "Full set";
+          productName = defaultSetLabel;
         }
-        // If >1 catalog rows and none is "Full set" / comboRule, leave productName="" so lookupProductAndPrice reports an error!
+        // If >1 catalog rows and none is :full-set / comboRule, leave productName="" so lookupProductAndPrice reports an error!
       } else if (rule) {
-        productName = rule.fullSetLabel || "Full set";
+        productName = defaultSetLabel;
       }
     }
   }
