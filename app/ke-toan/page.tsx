@@ -5603,6 +5603,7 @@ function CashView({
           "Tham chiếu",
           "Số tiền",
           "Ghi chú",
+          "Thao tác",
         ]}
       >
         {rows.map((c) => (
@@ -5623,6 +5624,39 @@ function CashView({
               {money.format(rowAmount(c))}
             </TableCell>
             <TableCell>{c.note || "—"}</TableCell>
+            <TableCell>
+              <Button
+                type="button"
+                size="sm"
+                variant="destructive"
+                onClick={async () => {
+                  const extra =
+                    c.reference && c.note === "Tự động từ đơn hàng"
+                      ? ` (giao dịch tự động của đơn ${c.reference})`
+                      : "";
+                  if (
+                    !window.confirm(
+                      `Xóa giao dịch ${c.type.toLowerCase()} "${c.category}" (${money.format(rowAmount(c))})${extra}?`,
+                    )
+                  )
+                    return;
+                  try {
+                    await post(
+                      { action: "deleteCash", cashId: c.id },
+                      "Đã xóa giao dịch thu chi",
+                    );
+                  } catch (error) {
+                    toast.error(
+                      error instanceof Error
+                        ? error.message
+                        : "Không thể xóa giao dịch thu chi",
+                    );
+                  }
+                }}
+              >
+                Xóa
+              </Button>
+            </TableCell>
           </TableRow>
         ))}
       </DataTable>

@@ -38,4 +38,7 @@ test("the accounting UI offers practical expense groups and separate flow types"
   assert.match(accounting, /Vốn và khoản vay không được tính vào doanh thu hoặc chi phí/);
   assert.match(accounting, /Dòng tiền ròng/);
   assert.match(route, /isCashFlowType\(type\)/);
+  assert.match(route, /action === "deleteCash"/);
+  assert.match(accounting, /action: "deleteCash", cashId: c\.id/);
 });
+

@@ -829,6 +829,15 @@ async function mutationMonth(action: string, body: Record<string, unknown>) {
         ((body.cash ?? {}) as Record<string, unknown>).transactionDate,
       ) || explicitMonth
     );
+  if (action === "deleteCash") {
+    const { data } = await readState();
+    const cashId = amount(body.cashId);
+    return (
+      monthFrom(
+        data.cash.find((item) => item.id === cashId)?.transactionDate,
+      ) || explicitMonth
+    );
+  }
   if (action === "saveWorkbookRow") {
     const sheet = text(body.sheet);
     const row = (body.row ?? {}) as Record<string, unknown>;
@@ -3610,6 +3619,25 @@ export async function POST(request: Request) {
           transactionDate: input.transactionDate || nowIso(),
         });
         addAudit(state, "Thu chi", id, "Tạo giao dịch", `${type} · ${amount}`);
+      });
+      return NextResponse.json({ ok: true });
+    }
+
+    if (action === "deleteCash") {
+      const cashId = Number(body.cashId);
+      if (!Number.isInteger(cashId) || cashId <= 0)
+        return jsonError("Mã giao dịch thu chi không hợp lệ.");
+      await mutateState((state) => {
+        const index = state.cash.findIndex((item) => item.id === cashId);
+        if (index < 0) throw new Error("Không tìm thấy giao dịch thu chi.");
+        const [removed] = state.cash.splice(index, 1);
+        addAudit(
+          state,
+          "Thu chi",
+          removed.id,
+          "Xóa giao dịch",
+          `${removed.type} · ${removed.category} · ${removed.amount}`,
+        );
       });
       return NextResponse.json({ ok: true });
     }
