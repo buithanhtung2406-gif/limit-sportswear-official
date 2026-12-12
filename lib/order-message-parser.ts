@@ -652,13 +652,13 @@ function findComponentMentions(
   return nonOverlapping;
 }
 
-function parserIdentityKey(skuValue: unknown, nameValue: unknown): string {
+export function parserIdentityKey(skuValue: unknown, nameValue: unknown): string {
   const sku = String(skuValue ?? "").trim().toUpperCase();
   const name = normalizeTextVi(nameValue).replace(/[^a-z0-9]+/g, " ").trim();
   return `${sku}:${name}`;
 }
 
-function parserProductPriceKey(
+export function parserProductPriceKey(
   skuValue: unknown,
   nameValue: unknown,
   comboRules?: ParserComboRule[],

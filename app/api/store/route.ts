@@ -1,8 +1,11 @@
 import { NextResponse } from "next/server";
 import {
+  buildStaffAccessRecord,
   isAdminSession,
   isPastMonth,
   isPastMonthUnlocked,
+  isStaffSession,
+  type StaffAccessSettings,
 } from "@/lib/admin-auth";
 import { mutateJsonState, readJsonState } from "@/lib/d1-json-store";
 import { vietnamProvinceFromAddress } from "@/lib/vietnam-province";
@@ -334,6 +337,7 @@ type StoreSettings = {
   dashboard: DashboardSettings;
   comboRules?: ComboRule[];
   telegram?: TelegramSettings;
+  staffAccess?: StaffAccessSettings;
 };
 type StoreState = {
   monthlyPlatformFees: Record<string, number>;
@@ -818,7 +822,7 @@ async function mutationMonth(action: string, body: Record<string, unknown>) {
       ) || explicitMonth
     );
   }
-  if (action === "createOrder")
+  if (action === "createOrder" || action === "staffCreateOrder")
     return (
       monthFrom(((body.order ?? {}) as Record<string, unknown>).orderDate) ||
       explicitMonth
@@ -2225,11 +2229,92 @@ export async function GET(request: Request) {
       },
     );
   }
+  if (url.searchParams.get("view") === "staff") {
+    const adminOk = await isAdminSession();
+    const staffOk = adminOk ? false : await isStaffSession(data.settings.staffAccess);
+    if (!adminOk && !staffOk) {
+      return jsonError("Vui lòng đăng nhập cổng nhân viên.", 401);
+    }
+    const today = todayInVietnam();
+    const latestSnapshot = data.inventoryRows.reduce(
+      (latest, row) => (row.snapshotDate > latest ? row.snapshotDate : latest),
+      "",
+    );
+    const manualChannels = data.settings.orderChannels.filter(
+      (ch) => ch.id !== "shopee" && ch.name.trim().toLocaleLowerCase("vi") !== "shopee",
+    );
+    const recentOrders = data.orders
+      .filter((order) => !order.returned && order.orderDate.startsWith(today))
+      .slice(0, 25)
+      .map((order) => ({
+        id: order.id,
+        code: order.code,
+        orderDate: order.orderDate,
+        customerName: order.customerName,
+        salesChannel: order.salesChannel,
+        productName: order.productName,
+        color: order.color,
+        size: order.size,
+        quantity: order.quantity,
+        items: order.items,
+        totalAmount: order.totalAmount,
+        deliveryStatus: order.deliveryStatus,
+        paymentStatus: order.paymentStatus,
+        paymentMethod: order.paymentMethod,
+        shippingProvider: order.shippingProvider,
+      }));
+    return NextResponse.json(
+      {
+        ok: true,
+        mode: adminOk ? "admin" : "staff",
+        todayDate: today,
+        latestSnapshot,
+        catalogRows: data.catalogRows.map(({ id, sku, name, price }) => ({
+          id,
+          sku,
+          name,
+          price,
+        })),
+        products: data.products.map(({ id, sku, name, salePrice, stock }) => ({
+          id,
+          sku,
+          name,
+          salePrice,
+          stock,
+        })),
+        inventoryRows: latestSnapshot
+          ? data.inventoryRows.filter((row) => row.snapshotDate === latestSnapshot)
+          : [],
+        comboRules: data.settings.comboRules || structuredClone(DEFAULT_COMBO_RULES),
+        orderChannels: manualChannels.length ? manualChannels : data.settings.orderChannels,
+        shippingProviders: data.settings.shippingProviders,
+        recentOrders,
+      },
+      {
+        headers: {
+          "cache-control": "private, no-store, max-age=0",
+        },
+      },
+    );
+  }
   const dashboardView =
     url.searchParams.get("view") === "dashboard" ||
     url.searchParams.has("month");
-  if (!dashboardView && (await isAdminSession()))
-    return NextResponse.json(data);
+  if (!dashboardView && (await isAdminSession())) {
+    const safeStaffAccess = {
+      enabled: Boolean(data.settings.staffAccess?.enabled),
+      hasPassword: Boolean(data.settings.staffAccess?.passwordHash),
+      sessionVersion: data.settings.staffAccess?.sessionVersion ?? 0,
+      updatedAt: data.settings.staffAccess?.updatedAt || "",
+    };
+    return NextResponse.json({
+      ...data,
+      settings: {
+        ...data.settings,
+        staffAccess: safeStaffAccess,
+      },
+    });
+  }
   const requestedMonth = url.searchParams.get("month");
   const month = /^\d{4}-\d{2}$/.test(requestedMonth || "")
     ? requestedMonth!
@@ -2546,10 +2631,19 @@ export async function POST(request: Request) {
   if (new URL(request.url).searchParams.get("webhook") === "telegram") {
     return handleTelegramWebhookRequest(request);
   }
-  if (!(await isAdminSession()))
-    return jsonError("Phiên đăng nhập đã hết hạn.", 401);
   const body = (await request.json()) as Record<string, unknown>;
   const action = String(body.action || "");
+  const adminAuthed = await isAdminSession();
+  let staffAuthed = false;
+  if (!adminAuthed) {
+    if (action === "staffCreateOrder") {
+      const { data: current } = await readState();
+      staffAuthed = await isStaffSession(current.settings.staffAccess);
+    }
+    if (!staffAuthed) {
+      return jsonError("Phiên đăng nhập đã hết hạn hoặc bạn không có quyền thực hiện thao tác này.", 401);
+    }
+  }
   try {
     if (action === "restoreMigrationBackup") {
       const incoming = body.data as Partial<StoreState> | undefined;
@@ -2736,6 +2830,50 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, message: `Đã gửi báo cáo ngày ${formattedDate} qua Telegram!` });
     }
 
+    if (action === "saveStaffSettings") {
+      const enabled = Boolean(body.enabled);
+      const rawPassword = String(body.password ?? "").trim();
+      if (rawPassword && rawPassword.length < 4) {
+        return jsonError("Mật khẩu cổng nhân viên phải có ít nhất 4 ký tự.");
+      }
+      const { data: current } = await readState();
+      const prevStaff = current.settings.staffAccess;
+      if (enabled && !rawPassword && !prevStaff?.passwordHash) {
+        return jsonError("Hãy đặt mật khẩu riêng cho nhân viên trước khi bật cổng nhập đơn.");
+      }
+      const nextStaff: StaffAccessSettings = rawPassword
+        ? await buildStaffAccessRecord(rawPassword, prevStaff, enabled)
+        : {
+            enabled,
+            passwordHash: prevStaff?.passwordHash,
+            salt: prevStaff?.salt,
+            sessionVersion: enabled
+              ? (prevStaff?.sessionVersion ?? 1)
+              : (prevStaff?.sessionVersion ?? 1) + 1,
+            updatedAt: new Date().toISOString(),
+          };
+
+      await mutateState((state) => {
+        state.settings.staffAccess = nextStaff;
+        addAudit(
+          state,
+          "Cài đặt",
+          0,
+          "Cập nhật cổng nhân viên",
+          `${enabled ? "Bật" : "Tắt"} cổng nhân viên${rawPassword ? " (đổi mật khẩu)" : ""}`,
+        );
+      });
+      return NextResponse.json({
+        ok: true,
+        staffAccess: {
+          enabled: nextStaff.enabled,
+          hasPassword: Boolean(nextStaff.passwordHash),
+          sessionVersion: nextStaff.sessionVersion,
+          updatedAt: nextStaff.updatedAt || "",
+        },
+      });
+    }
+
     if (action === "saveComboRule") {
       const rawRule = body.rule as Partial<ComboRule> | undefined;
       const sku = text(rawRule?.sku).toUpperCase();
@@ -2919,10 +3057,22 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, id });
     }
 
-    if (action === "createOrder") {
+    if (action === "createOrder" || action === "staffCreateOrder") {
       const input = (body.order ?? {}) as OrderInput;
+      const isStaffSubmission = action === "staffCreateOrder";
+      const safeOrderDate = text(input.orderDate) || todayInVietnam();
+      if (isStaffSubmission && isPastMonth(monthFrom(safeOrderDate))) {
+        return jsonError("Nhân viên chỉ được nhập đơn trong tháng hiện tại.");
+      }
+      const normalizedInput: OrderInput = isStaffSubmission
+        ? {
+            ...input,
+            orderDate: safeOrderDate,
+            salesChannel: text(input.salesChannel) || "Tại cửa hàng",
+          }
+        : input;
       try {
-        validatedOrderInput(input);
+        validatedOrderInput(normalizedInput);
       } catch (error) {
         return jsonError(
           error instanceof Error
@@ -2935,11 +3085,14 @@ export async function POST(request: Request) {
       let tgSettings: TelegramSettings | undefined;
       let lowStockItemsToNotify: Array<{ name: string; sku?: string; color?: string; size?: string; stock: number }> = [];
       await mutateState((state) => {
-        const result = insertManualOrderInState(state, input);
+        const result = insertManualOrderInState(state, normalizedInput);
         code = result.code;
         orderForNotification = result.order;
         tgSettings = result.tgSettings;
         lowStockItemsToNotify = result.lowStockItemsToNotify;
+        if (isStaffSubmission && state.audit.length > 0 && state.audit[0].entityId === result.order.id) {
+          state.audit[0].action = "Nhân viên tạo mới";
+        }
       });
 
       dispatchOrderTelegramAlerts(tgSettings, orderForNotification, lowStockItemsToNotify);

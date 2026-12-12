@@ -3,6 +3,20 @@ import { cookies } from "next/headers";
 import { getDb, getRuntimeEnv } from "@/db";
 import { adminCredentials } from "@/db/schema";
 
+import {
+  derivePasswordHash,
+  safeEqual,
+  buildStaffAccessRecord,
+  verifyStaffPassword,
+  type StaffAccessSettings,
+} from "@/lib/staff-password";
+
+export {
+  buildStaffAccessRecord,
+  verifyStaffPassword,
+  type StaffAccessSettings,
+};
+
 type AuthRecord = {
   passwordHash: string;
   salt: string;
@@ -17,22 +31,6 @@ const PBKDF2_ITERATIONS = 100_000;
 const PAST_MONTH_COOKIE = "ls_past_month";
 const PAST_MONTH_UNLOCK_SECONDS = 60 * 60 * 4;
 
-async function derivePasswordHash(password: string, salt: Uint8Array) {
-  const material = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"]);
-  const saltBuffer = Uint8Array.from(salt).buffer;
-  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: saltBuffer, iterations: PBKDF2_ITERATIONS }, material, 256);
-  return Buffer.from(bits).toString("base64");
-}
-
-function safeEqual(left: string, right: string) {
-  const a = Buffer.from(left);
-  const b = Buffer.from(right);
-  if (a.length !== b.length) return false;
-  let difference = 0;
-  for (let index = 0; index < a.length; index++) difference |= a[index] ^ b[index];
-  return difference === 0;
-}
-
 async function readAuthRecord() {
   return await getDb().query.adminCredentials.findFirst({
     where: eq(adminCredentials.key, CREDENTIALS_KEY),
@@ -42,7 +40,7 @@ async function readAuthRecord() {
 export async function verifyAdminPassword(password: string) {
   const record = await readAuthRecord();
   if (record) {
-    const actual = await derivePasswordHash(password, Buffer.from(record.salt, "base64"));
+    const actual = await derivePasswordHash(password, Buffer.from(record.salt, "base64"), PBKDF2_ITERATIONS);
     return safeEqual(actual, record.passwordHash);
   }
   const initialPassword = getRuntimeEnv().ADMIN_PASSWORD;
@@ -126,4 +124,24 @@ export async function updateAdminPassword(password: string) {
   });
   const token = getRuntimeEnv().ADMIN_SESSION_TOKEN;
   return token ? `${token}.${record.sessionVersion}` : null;
+}
+
+export const staffCookieName = "ls_staff";
+
+export async function createStaffSessionValue(sessionVersion: number) {
+  const payload = `staff.${sessionVersion}`;
+  const signature = await signPastMonthPayload(payload);
+  return signature ? `${payload}.${signature}` : null;
+}
+
+export async function isStaffSession(staff?: StaffAccessSettings) {
+  if (!staff?.enabled || !staff.passwordHash) return false;
+  const value = (await cookies()).get(staffCookieName)?.value;
+  if (!value) return false;
+  const pieces = value.split(".");
+  if (pieces.length !== 3 || pieces[0] !== "staff") return false;
+  const version = Number(pieces[1]);
+  if (!Number.isInteger(version) || version !== staff.sessionVersion) return false;
+  const expectedSignature = await signPastMonthPayload(`staff.${pieces[1]}`);
+  return Boolean(expectedSignature && safeEqual(pieces[2], expectedSignature));
 }

@@ -29,9 +29,14 @@ import {
   Sparkles,
   Truck,
   UnlockKeyhole,
+  Users,
   WalletCards,
 } from "lucide-react";
 import { CashBookPrinterDialog } from "@/components/cash-book-printer";
+import {
+  StaffSettingsDialog,
+  type PublicStaffAccessSettings,
+} from "@/components/staff-settings-dialog";
 import { TelegramSettingsDialog } from "@/components/telegram-settings-dialog";
 import { type TelegramSettings } from "@/lib/telegram";
 import { parseOrderMessage, type ParsedOrderDraft } from "@/lib/order-message-parser";
@@ -341,6 +346,7 @@ type StoreSettings = {
   dashboard: DashboardSettings;
   comboRules?: ComboRule[];
   telegram?: TelegramSettings;
+  staffAccess?: PublicStaffAccessSettings;
 };
 type StoreData = {
   monthlyPlatformFees: Record<string, number>;
@@ -999,6 +1005,18 @@ export default function KeToan() {
             </button>
           }
         />
+        <StaffSettingsDialog
+          settings={data.settings.staffAccess}
+          post={post}
+          trigger={
+            <button
+              type="button"
+              className="mt-1 flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-semibold text-emerald-300 hover:bg-white/5 hover:text-white"
+            >
+              <Users className="size-4 text-emerald-400" /> Cổng nhập đơn nhân viên
+            </button>
+          }
+        />
         <ChangePasswordDialog />
         <a
           href="/api/logout"
@@ -1032,6 +1050,25 @@ export default function KeToan() {
             </div>
           </div>
           <div className="flex items-center gap-2">
+            <StaffSettingsDialog
+              settings={data.settings.staffAccess}
+              post={post}
+              trigger={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className={`h-8 gap-1.5 text-xs font-bold ${
+                    data.settings.staffAccess?.enabled
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                      : "border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                  }`}
+                >
+                  <Users className="h-3.5 w-3.5 text-emerald-600" />
+                  <span className="hidden sm:inline">Cổng nhân viên</span>
+                </Button>
+              }
+            />
             <TelegramSettingsDialog
               settings={data.settings.telegram}
               post={post}
