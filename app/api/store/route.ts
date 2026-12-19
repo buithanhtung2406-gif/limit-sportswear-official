@@ -2231,9 +2231,9 @@ export async function GET(request: Request) {
   }
   if (url.searchParams.get("view") === "staff") {
     const adminOk = await isAdminSession();
-    const staffOk = adminOk ? false : await isStaffSession(data.settings.staffAccess);
-    if (!adminOk && !staffOk) {
-      return jsonError("Vui lòng đăng nhập cổng nhân viên.", 401);
+    const staffEnabled = data.settings.staffAccess?.enabled ?? true;
+    if (!adminOk && !staffEnabled) {
+      return jsonError("Cổng nhập đơn hiện đang tạm đóng.", 403);
     }
     const today = todayInVietnam();
     const latestSnapshot = data.inventoryRows.reduce(
@@ -2266,7 +2266,6 @@ export async function GET(request: Request) {
     return NextResponse.json(
       {
         ok: true,
-        mode: adminOk ? "admin" : "staff",
         todayDate: today,
         latestSnapshot,
         catalogRows: data.catalogRows.map(({ id, sku, name, price }) => ({
@@ -2302,7 +2301,7 @@ export async function GET(request: Request) {
     url.searchParams.has("month");
   if (!dashboardView && (await isAdminSession())) {
     const safeStaffAccess = {
-      enabled: Boolean(data.settings.staffAccess?.enabled),
+      enabled: data.settings.staffAccess?.enabled ?? true,
       hasPassword: Boolean(data.settings.staffAccess?.passwordHash),
       sessionVersion: data.settings.staffAccess?.sessionVersion ?? 0,
       updatedAt: data.settings.staffAccess?.updatedAt || "",
@@ -2638,7 +2637,10 @@ export async function POST(request: Request) {
   if (!adminAuthed) {
     if (action === "staffCreateOrder") {
       const { data: current } = await readState();
-      staffAuthed = await isStaffSession(current.settings.staffAccess);
+      staffAuthed = current.settings.staffAccess?.enabled ?? true;
+      if (!staffAuthed) {
+        return jsonError("Cổng nhập đơn hiện đang tạm đóng.", 403);
+      }
     }
     if (!staffAuthed) {
       return jsonError("Phiên đăng nhập đã hết hạn hoặc bạn không có quyền thực hiện thao tác này.", 401);
@@ -2838,18 +2840,13 @@ export async function POST(request: Request) {
       }
       const { data: current } = await readState();
       const prevStaff = current.settings.staffAccess;
-      if (enabled && !rawPassword && !prevStaff?.passwordHash) {
-        return jsonError("Hãy đặt mật khẩu riêng cho nhân viên trước khi bật cổng nhập đơn.");
-      }
       const nextStaff: StaffAccessSettings = rawPassword
         ? await buildStaffAccessRecord(rawPassword, prevStaff, enabled)
         : {
             enabled,
             passwordHash: prevStaff?.passwordHash,
             salt: prevStaff?.salt,
-            sessionVersion: enabled
-              ? (prevStaff?.sessionVersion ?? 1)
-              : (prevStaff?.sessionVersion ?? 1) + 1,
+            sessionVersion: (prevStaff?.sessionVersion ?? 1) + (enabled ? 0 : 1),
             updatedAt: new Date().toISOString(),
           };
 
@@ -2860,7 +2857,7 @@ export async function POST(request: Request) {
           "Cài đặt",
           0,
           "Cập nhật cổng nhân viên",
-          `${enabled ? "Bật" : "Tắt"} cổng nhân viên${rawPassword ? " (đổi mật khẩu)" : ""}`,
+          `${enabled ? "Bật" : "Tắt"} cổng nhân viên`,
         );
       });
       return NextResponse.json({
