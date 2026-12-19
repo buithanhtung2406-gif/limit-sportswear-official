@@ -691,7 +691,20 @@ function normalizeState(state: StoreState) {
         row.reference === order.code &&
         row.note === "Tự động từ đơn hàng",
     );
-    if (automaticIncome) automaticIncome.amount = manualOrderRevenue(order);
+    if (automaticIncome) {
+      automaticIncome.amount = order.returned ? 0 : manualOrderRevenue(order);
+    }
+    if (!order.returned && (order.shippingFee || 0) > 0) {
+      for (const row of state.cash) {
+        if (
+          row.type === "Thu" &&
+          row.reference === order.code &&
+          row.amount === order.totalAmount
+        ) {
+          row.amount = Math.max(0, row.amount - order.shippingFee);
+        }
+      }
+    }
   }
   // Older versions deducted every manual order immediately. Reconcile legacy
   // waiting orders on load so "Chờ lấy hàng" follows the new stock rule too.

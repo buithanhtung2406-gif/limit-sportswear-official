@@ -558,10 +558,23 @@ const manualOrderRevenue = (
     ? Math.max(0, order.totalAmount - (order.shippingFee || 0))
     : 0;
 const cashBookAmount = (cash: Cash, orders: Order[]) => {
-  if (cash.type !== "Thu" || cash.note !== "Tự động từ đơn hàng")
-    return cash.amount;
-  const order = orders.find((item) => item.code === cash.reference);
-  return order ? manualOrderRevenue(order) : cash.amount;
+  if (cash.type !== "Thu") return cash.amount;
+  const order = cash.reference
+    ? orders.find((item) => item.code === cash.reference)
+    : undefined;
+  if (order) {
+    if (cash.note === "Tự động từ đơn hàng") {
+      return order.returned ? 0 : manualOrderRevenue(order);
+    }
+    if (
+      !order.returned &&
+      (order.shippingFee || 0) > 0 &&
+      cash.amount === order.totalAmount
+    ) {
+      return Math.max(0, cash.amount - order.shippingFee);
+    }
+  }
+  return cash.amount;
 };
 function catalogIdentityKey(skuValue: unknown, nameValue: unknown) {
   const sku = String(skuValue ?? "")
@@ -872,8 +885,8 @@ export default function KeToan() {
   const income =
     dashboardCash
       .filter((c) => c.type === "Thu")
-      .reduce((s, c) => s + cashBookAmount(c, dashboardOrders), 0) +
-    shopeeMetrics.received;
+      .reduce((s, c) => s + cashBookAmount(c, data.orders), 0) +
+    shopeeMetrics.revenue;
   const expense =
     dashboardCash
       .filter((c) => c.type === "Chi")
@@ -1228,6 +1241,8 @@ export default function KeToan() {
                 <MonthlyPlatformFee key={selectedMonth} month={selectedMonth} amount={data.monthlyPlatformFees?.[selectedMonth] || 0} post={post} />
                 <CashView
                   data={periodData}
+                  allCash={data.cash}
+                  allOrders={data.orders}
                   income={income}
                   expense={expense}
                   post={post}
@@ -5514,12 +5529,16 @@ function MonthlyPlatformFee({ month, amount, post }: { month: string; amount: nu
 
 function CashView({
   data,
+  allCash,
+  allOrders,
   income,
   expense,
   post,
   selectedMonth,
 }: {
   data: StoreData;
+  allCash?: Cash[];
+  allOrders?: Order[];
   income: number;
   expense: number;
   post: Post;
@@ -5528,7 +5547,8 @@ function CashView({
   const [printerOpen, setPrinterOpen] = useState(false);
   const [printerType, setPrinterType] = useState<"Thu" | "Chi" | "Quỹ">("Thu");
 
-  const rowAmount = (row: Cash) => cashBookAmount(row, data.orders);
+  const referenceOrders = allOrders || data.orders;
+  const rowAmount = (row: Cash) => cashBookAmount(row, referenceOrders);
   const amountFor = (type: CashFlowType) => data.cash
     .filter((row) => row.type === type)
     .reduce((sum, row) => sum + rowAmount(row), 0);
@@ -5705,8 +5725,8 @@ function CashView({
       <CashBookPrinterDialog
         open={printerOpen}
         onOpenChange={setPrinterOpen}
-        cashList={data.cash}
-        orders={data.orders}
+        cashList={allCash || data.cash}
+        orders={allOrders || data.orders}
         defaultType={printerType}
         selectedMonth={selectedMonth}
       />
@@ -5975,7 +5995,7 @@ function TaxView({
         <div>
           <h2 className="text-lg font-extrabold">Bảng kê khai thuế theo quý</h2>
           <p className="mt-1 text-sm text-[#64748b]">
-            Tổng hợp doanh thu từ đơn hàng và lưu hồ sơ nháp nội bộ.
+            Tổng hợp doanh thu từ đơn hàng (không tính tiền ship) và lưu hồ sơ nháp nội bộ.
           </p>
         </div>
         <div className="flex flex-wrap items-end gap-3">

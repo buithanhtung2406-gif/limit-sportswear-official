@@ -40,7 +40,48 @@ export type OrderItemSummary = {
   totalAmount: number;
   shippingFee: number;
   paymentStatus: string;
+  returned?: number;
 };
+
+export function cashBookEntryAmount(
+  c: CashFlowItem,
+  orders: OrderItemSummary[],
+  excludeShippingOnly = false,
+): number {
+  if (c.type !== "Thu") return c.amount;
+  const order = c.reference
+    ? orders.find((o) => o.code === c.reference)
+    : undefined;
+  if (order) {
+    if (c.note === "Tự động từ đơn hàng") {
+      if (order.returned) return 0;
+      const isPaid =
+        order.paymentStatus === "Đã thanh toán" ||
+        order.paymentStatus === "Đã nhận";
+      return isPaid
+        ? Math.max(0, order.totalAmount - (order.shippingFee || 0))
+        : 0;
+    }
+    if (
+      !order.returned &&
+      (order.shippingFee || 0) > 0 &&
+      c.amount === order.totalAmount
+    ) {
+      return Math.max(0, c.amount - order.shippingFee);
+    }
+  }
+  if (excludeShippingOnly) {
+    const label = `${c.category || ""} ${c.note || ""}`.trim();
+    if (
+      /^(?:tiền|phí)\s*(?:ship|vận chuyển|giao hàng)\b|^(?:thu hộ\s*ship|ship\s*khách trả)\b/i.test(
+        label,
+      )
+    ) {
+      return 0;
+    }
+  }
+  return c.amount;
+}
 
 export type CashBookPrinterDialogProps = {
   open: boolean;
@@ -235,22 +276,17 @@ export function CashBookPrinterDialog({
       .sort((a, b) => a.transactionDate.localeCompare(b.transactionDate) || a.id - b.id);
   }, [cashList, periodMode, month, quarter]);
 
-  const rowAmount = (c: CashFlowItem) => {
-    if (c.type !== "Thu" || c.note !== "Tự động từ đơn hàng") return c.amount;
-    const order = orders.find((o) => o.code === c.reference);
-    if (!order) return c.amount;
-    const isPaid = (order.paymentStatus || "").includes("Đã thanh toán");
-    return isPaid ? Math.max(0, order.totalAmount - (order.shippingFee || 0)) : 0;
-  };
+  const rowAmount = (c: CashFlowItem) =>
+    cashBookEntryAmount(c, orders, true);
 
-  // Specific rows for Thu
+  // Specific rows for Thu (loại trừ dòng chỉ thu phí ship nếu có)
   const thuRows = useMemo(() => {
-    return filteredCash.filter((c) => c.type === "Thu");
-  }, [filteredCash]);
+    return filteredCash.filter((c) => c.type === "Thu" && rowAmount(c) > 0);
+  }, [filteredCash, orders]);
 
   const totalThu = useMemo(() => {
-    return thuRows.reduce((sum, c) => sum + rowAmount(c), 0);
-  }, [thuRows]);
+    return thuRows.reduce((sum, c) => sum + cashBookEntryAmount(c, orders, true), 0);
+  }, [thuRows, orders]);
 
   // Specific rows for Chi
   const chiRows = useMemo(() => {
@@ -258,8 +294,8 @@ export function CashBookPrinterDialog({
   }, [filteredCash]);
 
   const totalChi = useMemo(() => {
-    return chiRows.reduce((sum, c) => sum + rowAmount(c), 0);
-  }, [chiRows]);
+    return chiRows.reduce((sum, c) => sum + cashBookEntryAmount(c, orders, false), 0);
+  }, [chiRows, orders]);
 
   // All Cash rows for Quỹ
   const quyRows = useMemo(() => {
@@ -779,8 +815,9 @@ export function CashBookPrinterDialog({
               </p>
             </div>
 
-            <div style={{ textAlign: "right", fontSize: "12px", fontStyle: "italic", marginBottom: "6px" }}>
-              Đơn vị tính: Đồng Việt Nam (VND)
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "12px", fontStyle: "italic", marginBottom: "6px" }}>
+              <span>{bookType === "Thu" ? "Ghi chú: Doanh thu không bao gồm phí vận chuyển (tiền ship)." : ""}</span>
+              <span>Đơn vị tính: Đồng Việt Nam (VND)</span>
             </div>
 
             {/* DATA TABLE: SỔ THU (S2-HKD) */}
