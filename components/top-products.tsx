@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useSyncExternalStore } from "react";
+import { useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Cell, LabelList, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Button } from "@/components/ui/button";
@@ -10,31 +10,6 @@ import type { ColorSizeCount, TopProduct, TopProductsChart } from "@/lib/top-pro
 const colors = ["#0284c7", "#38bdf8", "#f59e0b", "#10b981", "#8b5cf6", "#f43f5e", "#0f766e", "#a16207", "#6366f1", "#64748b"];
 
 const SHORT_LIST = 3;
-const COLLAPSED_KEY = "limit-top-products-collapsed";
-const COLLAPSED_EVENT = "limit-top-products-collapsed-change";
-
-// Nhớ lựa chọn thu gọn trên từng máy.
-function readCollapsed() {
-  try {
-    return window.localStorage.getItem(COLLAPSED_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-function subscribeCollapsed(onChange: () => void) {
-  window.addEventListener(COLLAPSED_EVENT, onChange);
-  window.addEventListener("storage", onChange);
-  return () => {
-    window.removeEventListener(COLLAPSED_EVENT, onChange);
-    window.removeEventListener("storage", onChange);
-  };
-}
-function saveCollapsed(collapsed: boolean) {
-  try {
-    window.localStorage.setItem(COLLAPSED_KEY, collapsed ? "1" : "0");
-  } catch {}
-  window.dispatchEvent(new Event(COLLAPSED_EVENT));
-}
 
 function ColorSizeList({ items }: { items: ColorSizeCount[] }) {
   return (
@@ -54,7 +29,7 @@ export function TopProducts({ products, missingSkuQuantity, type, pending }: {
   type: TopProductsChart;
   pending: boolean;
 }) {
-  const collapsed = useSyncExternalStore(subscribeCollapsed, readCollapsed, () => false);
+  const [collapsed, setCollapsed] = useState(true);
   const [showAll, setShowAll] = useState(false);
   const isList = type === "cards" || type === "table";
   const visible = isList && !showAll ? products.slice(0, SHORT_LIST) : products;
@@ -72,7 +47,7 @@ export function TopProducts({ products, missingSkuQuantity, type, pending }: {
               : `Xếp theo số lượng bán trong kỳ đang xem, không tính đơn hủy và hoàn${isList ? " · mỗi ô là màu – size: số đã bán" : ""}`}
           </p>
         </div>
-        <Button variant="outline" size="sm" className="shrink-0" aria-expanded={!collapsed} aria-controls="top-products-content" onClick={() => saveCollapsed(!collapsed)}>
+        <Button variant="outline" size="sm" className="shrink-0" aria-expanded={!collapsed} aria-controls="top-products-content" onClick={() => setCollapsed(!collapsed)}>
           {collapsed ? <ChevronDown /> : <ChevronUp />}
           {collapsed ? "Mở rộng" : "Thu gọn"}
         </Button>
