@@ -10,6 +10,7 @@ import {
 import { mutateJsonState, readJsonState } from "@/lib/d1-json-store";
 import { vietnamProvinceFromAddress } from "@/lib/vietnam-province";
 import { isCashFlowType } from "@/lib/cash-flow";
+import { isTopProductsChart, rankTopProducts, type TopProductsChart } from "@/lib/top-products";
 import {
   DEFAULT_TELEGRAM_SETTINGS,
   answerTelegramCallback,
@@ -284,6 +285,7 @@ type DashboardSettings = {
   channelChart: "cards" | "bar" | "pie";
   cityChart: "area" | "bar" | "line";
   stockChart: "table" | "bar" | "pie";
+  topProductsChart?: TopProductsChart;
 };
 export type ComboComponent = {
   name: string;
@@ -1266,6 +1268,7 @@ type ShopeeOrderSummary = {
   shippingFees: number;
   productNames: string[];
   items: SoldItem[];
+  rows: ShopeeRow[];
 };
 
 function displaySize(value: string) {
@@ -1685,7 +1688,9 @@ function summarizeShopee(rows: ShopeeRow[]) {
       shippingFees: 0,
       productNames: [],
       items: [],
+      rows: [],
     };
+    current.rows.push(row);
     current.quantity += row.quantity || 0;
     const orderRows = rows.filter((item) => shopeeOrderKey(item) === key);
     current.revenue =
@@ -2591,6 +2596,39 @@ export async function GET(request: Request) {
   const citySummary = [...cityCounts.entries()]
     .map(([city, orders]) => ({ city, orders }))
     .sort((a, b) => b.orders - a.orders || a.city.localeCompare(b.city, "vi"));
+  const topProducts = rankTopProducts(
+    [
+      ...monthOrders.flatMap((order) =>
+        order.items.map((item) => ({
+          orderKey: `order:${order.id}`,
+          sku:
+            item.sku ||
+            data.products.find((product) => product.id === item.productId)?.sku ||
+            "",
+          productName: item.productName || "",
+          color: item.color || "",
+          size: displaySize(item.size || ""),
+          quantity: item.quantity,
+        })),
+      ),
+      ...monthShopeeOrders.flatMap((order) =>
+        order.rows.map((row) => ({
+          orderKey: `shopee:${order.key}`,
+          sku: row.sku || "",
+          productName: row.productName || "",
+          color: row.color || "",
+          size: displaySize(row.size || ""),
+          quantity: row.quantity || 0,
+        })),
+      ),
+    ],
+    {
+      sets: data.settings.comboRules || DEFAULT_COMBO_RULES,
+      catalog: data.catalogRows,
+      pieceKey: (sku, name) =>
+        productPriceKey(sku, name, data.settings.comboRules),
+    },
+  );
   return NextResponse.json({
     month,
     period: { mode: periodMode, start: periodStart, end: periodEnd },
@@ -2636,6 +2674,7 @@ export async function GET(request: Request) {
     inventorySnapshots,
     channelSummary,
     citySummary,
+    topProducts,
   });
 }
 
@@ -2705,7 +2744,9 @@ export async function POST(request: Request) {
         !["line", "bar", "area"].includes(revenueChart) ||
         !["cards", "bar", "pie"].includes(channelChart) ||
         !["area", "bar", "line"].includes(cityChart) ||
-        !["table", "bar", "pie"].includes(stockChart)
+        !["table", "bar", "pie"].includes(stockChart) ||
+        (incoming.topProductsChart !== undefined &&
+          !isTopProductsChart(incoming.topProductsChart))
       )
         return jsonError("Cấu hình Dashboard không hợp lệ.");
       await mutateState((state) => {
@@ -2715,6 +2756,9 @@ export async function POST(request: Request) {
           channelChart: channelChart as DashboardSettings["channelChart"],
           cityChart: cityChart as DashboardSettings["cityChart"],
           stockChart: stockChart as DashboardSettings["stockChart"],
+          topProductsChart: isTopProductsChart(incoming.topProductsChart)
+            ? incoming.topProductsChart
+            : state.settings.dashboard.topProductsChart || "cards",
         };
         addAudit(state, "Dashboard", 0, "Cập nhật hiển thị", JSON.stringify(state.settings.dashboard));
       });

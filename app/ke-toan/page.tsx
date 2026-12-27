@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import type { TopProductsChart } from "@/lib/top-products";
 import {
   BarChart3,
   Boxes,
@@ -293,6 +294,7 @@ type DashboardSettings = {
   channelChart: "cards" | "bar" | "pie";
   cityChart: "area" | "bar" | "line";
   stockChart: "table" | "bar" | "pie";
+  topProductsChart?: TopProductsChart;
 };
 type ComboComponent = {
   name: string;
@@ -1425,7 +1427,7 @@ function PublicDashboardSettings({
       subtitle="Các lựa chọn dưới đây áp dụng cho trang Dashboard ngoài trang kế toán và được giữ lại sau khi tải lại."
       action={<Link href="/" target="_blank"><Button variant="outline">Mở Dashboard</Button></Link>}
     >
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         <Field label="Kỳ hiển thị mặc định">
           <Select value={settings.defaultPeriod} onChange={(event) => void save({ defaultPeriod: event.target.value as DashboardSettings["defaultPeriod"] })}>
             <option value="month">Theo tháng</option>
@@ -1442,6 +1444,14 @@ function PublicDashboardSettings({
         <Field label="Hiệu quả kênh bán">
           <Select value={settings.channelChart} onChange={(event) => void save({ channelChart: event.target.value as DashboardSettings["channelChart"] })}>
             <option value="cards">Các thẻ số liệu</option>
+            <option value="bar">Biểu đồ cột</option>
+            <option value="pie">Biểu đồ tròn</option>
+          </Select>
+        </Field>
+        <Field label="Mẫu bán chạy">
+          <Select value={settings.topProductsChart || "cards"} onChange={(event) => void save({ topProductsChart: event.target.value as TopProductsChart })}>
+            <option value="cards">Xếp hạng (bấm xem màu, size)</option>
+            <option value="table">Bảng số liệu</option>
             <option value="bar">Biểu đồ cột</option>
             <option value="pie">Biểu đồ tròn</option>
           </Select>
