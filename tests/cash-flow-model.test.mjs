@@ -36,7 +36,7 @@ test("the accounting UI offers practical expense groups and separate flow types"
   for (const category of ["Nguyên vật liệu", "Gia công / sản xuất", "Marketing / quảng cáo", "Lương / cộng tác viên", "Mặt bằng", "Chi phí khác"])
     assert.match(model, new RegExp(category.replace("/", "\\/")));
   assert.match(accounting, /Vốn và khoản vay không được tính vào doanh thu hoặc chi phí/);
-  assert.match(accounting, /Dòng tiền ròng/);
+  assert.match(accounting, /Tiền vào trừ tiền ra/);
   assert.match(route, /isCashFlowType\(type\)/);
   assert.match(route, /action === "deleteCash"/);
   assert.match(accounting, /action: "deleteCash", cashId: c\.id/);

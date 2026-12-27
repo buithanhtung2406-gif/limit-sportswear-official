@@ -62,6 +62,9 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { auditText } from "@/lib/audit-text";
+import { colorSummary } from "@/lib/color-summary";
+import { estimateQuarterTax, PIT_RATE, quarterDeadline, REVENUE_METHOD_LIMIT, VAT_RATE } from "@/lib/tax-estimate";
 import { toast, Toaster } from "sonner";
 import readXlsxFileRaw from "read-excel-file/browser";
 import {
@@ -858,19 +861,21 @@ export default function KeToan() {
     `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
   const weekStart = localDateKey(weekStartDate);
   const weekEnd = localDateKey(weekEndDate);
+  // "Theo tuần" chỉ có ở Tổng quan; các mục khác luôn tính theo tháng.
+  const activePeriod = tab === "overview" ? dashboardPeriod : "month";
   const inDashboardPeriod = (value: string) =>
-    dashboardPeriod === "month" ||
+    activePeriod === "month" ||
     (value.slice(0, 10) >= weekStart && value.slice(0, 10) <= weekEnd);
   const dashboardOrders = (
-    dashboardPeriod === "month"
+    activePeriod === "month"
       ? monthOrders
       : data.orders.filter((order) => !order.returned)
   ).filter((order) => inDashboardPeriod(order.orderDate));
   const dashboardCash = (
-    dashboardPeriod === "month" ? monthCash : data.cash
+    activePeriod === "month" ? monthCash : data.cash
   ).filter((entry) => inDashboardPeriod(entry.transactionDate));
   const dashboardShopeeRows = (
-    dashboardPeriod === "month" ? periodData.shopeeRows : data.shopeeRows
+    activePeriod === "month" ? periodData.shopeeRows : data.shopeeRows
   ).filter((row) => inDashboardPeriod(row.orderDate));
   const dashboardShopeeOrders = shopeeOrderSummaries(dashboardShopeeRows);
   const shopeeMetrics = dashboardShopeeOrders.reduce(
@@ -893,7 +898,7 @@ export default function KeToan() {
     dashboardCash
       .filter((c) => c.type === "Chi")
       .reduce((s, c) => s + c.amount, 0) +
-    (dashboardPeriod === "month"
+    (activePeriod === "month"
       ? data.monthlyPlatformFees?.[selectedMonth] || 0
       : 0);
   const outstanding = dashboardOrders
@@ -908,14 +913,14 @@ export default function KeToan() {
     cash: dashboardCash,
     shopeeRows: dashboardShopeeRows,
     inventoryRows:
-      dashboardPeriod === "month"
+      activePeriod === "month"
         ? periodData.inventoryRows
         : data.inventoryRows.filter((row) =>
             inDashboardPeriod(row.snapshotDate),
           ),
   };
   const dashboardPeriodLabel =
-    dashboardPeriod === "month"
+    activePeriod === "month"
       ? monthLabel(selectedMonth)
       : `Tuần ${dateText(`${weekStart}T12:00:00`)}–${dateText(`${weekEnd}T12:00:00`)}`;
   const locked = selectedMonth < currentMonth && !periodUnlocked;
@@ -1099,9 +1104,6 @@ export default function KeToan() {
                 </Button>
               }
             />
-            <span className="hidden rounded-full bg-[#e0f2fe] px-3 py-1.5 text-xs font-bold text-[#0369a1] sm:block">
-              Đã đồng bộ dashboard
-            </span>
           </div>
         </header>
         <div className="space-y-6 p-5 lg:p-8">
@@ -1136,12 +1138,14 @@ export default function KeToan() {
             <Stat
               label={`Doanh thu ${dashboardPeriodLabel.toLowerCase()}`}
               value={money.format(revenue)}
+              note="Đơn đã thanh toán và đơn Shopee"
             />
-            <Stat label="Tiền thực nhận" value={money.format(income)} />
-            <Stat label="Chi phí" value={money.format(expense)} />
+            <Stat label="Tiền thực nhận" value={money.format(income)} note="Tiền trong Sổ thu và đơn Shopee, chưa trừ chi phí" />
+            <Stat label="Chi phí" value={money.format(expense)} note="Tiền trong Sổ chi và phí sàn" />
             <Stat
-              label="Công nợ cần thu"
+              label="Khách chưa trả"
               value={money.format(outstanding)}
+              note="Gồm cả tiền ship; dashboard không tính tiền ship"
               warning
             />
           </section>
@@ -1450,7 +1454,7 @@ function PublicDashboardSettings({
         </Field>
         <Field label="Mẫu bán chạy">
           <Select value={settings.topProductsChart || "cards"} onChange={(event) => void save({ topProductsChart: event.target.value as TopProductsChart })}>
-            <option value="cards">Xếp hạng (bấm xem màu, size)</option>
+            <option value="cards">Xếp hạng (kèm màu, size)</option>
             <option value="table">Bảng số liệu</option>
             <option value="bar">Biểu đồ cột</option>
             <option value="pie">Biểu đồ tròn</option>
@@ -4286,7 +4290,7 @@ function InventoryTable({
     <div className="flex flex-col gap-3 sm:flex-row"><Input aria-label="Tìm trong kho" className="h-11 flex-1 rounded-2xl bg-[#f8fcff]" placeholder="Tìm theo mã hàng hoặc tên sản phẩm..." value={search} onChange={(event) => setSearch(event.target.value)} /><Button type="button" variant="outline" className={onlyEmpty ? "border-red-200 bg-red-50 text-red-700" : ""} onClick={() => setOnlyEmpty((value) => !value)}>Chỉ hiện hết hàng</Button></div>
     <DataTable headers={["Mã / Sản phẩm", "Màu", "S", "M", "L", "Free", "Oversize", "Tổng", "Trạng thái"]}>
       {groups.flatMap((group) => { const open = expanded === group.sku; const state = stockStatus(group.total, 7); return [
-        <TableRow key={group.sku} className="cursor-pointer hover:bg-sky-50/70" onClick={() => setExpanded(open ? null : group.sku)}><TableCell className="min-w-64 font-extrabold"><span className="mr-3 text-xs text-[#64748b]">{open ? "▼" : "▶"}</span>{group.sku} — {group.name}</TableCell><TableCell className="text-[#64748b]">{group.items.length} biến thể</TableCell><TableCell>—</TableCell><TableCell>—</TableCell><TableCell>—</TableCell><TableCell>—</TableCell><TableCell>—</TableCell><TableCell className="text-lg font-black">{group.total}</TableCell><TableCell><StockStatusPill state={state} /></TableCell></TableRow>,
+        <TableRow key={group.sku} className="cursor-pointer hover:bg-sky-50/70" onClick={() => setExpanded(open ? null : group.sku)}><TableCell className="min-w-64 font-extrabold"><span className="mr-3 text-xs text-[#64748b]">{open ? "▼" : "▶"}</span>{group.sku} — {group.name}</TableCell><TableCell className="text-[#64748b]">{colorSummary(group.items.map((row) => row.color))}</TableCell><TableCell>—</TableCell><TableCell>—</TableCell><TableCell>—</TableCell><TableCell>—</TableCell><TableCell>—</TableCell><TableCell className="text-lg font-black">{group.total}</TableCell><TableCell><StockStatusPill state={state} /></TableCell></TableRow>,
         ...(open ? group.items.map((row) => { const sizes = inventorySizes(row); return <TableRow key={row.id} className="bg-[#f8fcff]"><TableCell className="pl-12 text-[#64748b]">↳ {row.itemType || group.name}</TableCell><TableCell className="font-semibold">{row.color || "—"}</TableCell><TableCell>{sizes.sizeS}</TableCell><TableCell>{sizes.sizeM}</TableCell><TableCell>{sizes.sizeL}</TableCell><TableCell>{sizes.freeSize || "—"}</TableCell><TableCell>{sizes.oversize || "—"}</TableCell><TableCell className="font-black">{row.total}</TableCell><TableCell><StockStatusPill state={stockStatus(row.total)} /></TableCell></TableRow>; }) : [])
       ]; })}
     </DataTable>
@@ -5624,9 +5628,9 @@ function CashView({
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <CashSummaryCard label="Thu kinh doanh" value={income} tone="good" note="Tiền bán hàng; không gồm vốn và vay" />
         <CashSummaryCard label="Chi phí" value={expense} tone="expense" note="Chỉ các khoản chi hoạt động" />
-        <CashSummaryCard label="Vốn ròng" value={capitalNet} tone="capital" note="Vốn vào − rút vốn" />
-        <CashSummaryCard label="Vay ròng" value={debtNet} tone="debt" note="Tiền vay − trả gốc" />
-        <CashSummaryCard label="Dòng tiền ròng" value={netMovement} tone={netMovement >= 0 ? "good" : "expense"} note="Tổng tiền vào − tổng tiền ra" />
+        <CashSummaryCard label="Vốn góp trừ rút" value={capitalNet} tone="capital" note="Vốn vào − rút vốn" />
+        <CashSummaryCard label="Tiền vay trừ trả nợ" value={debtNet} tone="debt" note="Tiền vay − trả gốc" />
+        <CashSummaryCard label="Tiền vào trừ tiền ra" value={netMovement} tone={netMovement >= 0 ? "good" : "expense"} note="Gồm bán hàng, chi phí, vốn và vay" />
       </div>
       <div className="rounded-2xl border border-[#bae6fd] bg-[#f0f9ff] p-4 text-sm leading-6 text-[#445267]">
         <b className="text-[#0c4a6e]">Nguyên tắc:</b> Thu bán hàng mới là thu kinh doanh; Chi mới tính vào chi phí. Vốn, rút vốn, vay và trả nợ chỉ làm thay đổi dòng tiền, không làm thay đổi doanh thu hay lợi nhuận.
@@ -5810,7 +5814,7 @@ function ReportsView({
           />
           <Summary label="Doanh thu" value={money.format(revenue)} />
           <Summary
-            label="Dòng tiền thuần"
+            label="Thực nhận trừ chi phí"
             value={money.format(income - expense)}
           />
         </dl>
@@ -5865,7 +5869,7 @@ function AuditHistory({ audit }: { audit: Audit[] }) {
                     <TableCell className="font-semibold">
                       {item.action}
                     </TableCell>
-                    <TableCell>{item.details}</TableCell>
+                    <TableCell>{auditText(item.entityType, item.details)}</TableCell>
                   </TableRow>
                 ))}
               </DataTable>
@@ -5939,12 +5943,25 @@ function TaxView({
   const revenue =
     periodOrders.reduce((sum, order) => sum + manualOrderRevenue(order), 0) +
     periodShopeeOrders.reduce((sum, order) => sum + order.revenue, 0);
-  const threshold = 500_000_000;
-  const vatRate = 1;
-  const pitRate = 0.5;
-  const taxable = annualRevenue > threshold;
-  const vatAmount = taxable ? Math.round((revenue * vatRate) / 100) : 0;
-  const pitAmount = taxable ? Math.round((revenue * pitRate) / 100) : 0;
+  const beforePeriod = (value: string) => {
+    const date = new Date(value);
+    return date.getUTCFullYear() === year && date.getUTCMonth() < startMonth;
+  };
+  const revenueBefore =
+    validOrders
+      .filter((order) => beforePeriod(order.orderDate))
+      .reduce((sum, order) => sum + manualOrderRevenue(order), 0) +
+    shopeeOrders
+      .filter((order) => beforePeriod(order.date))
+      .reduce((sum, order) => sum + order.revenue, 0);
+  const vatRate = VAT_RATE;
+  const pitRate = PIT_RATE;
+  const { threshold, taxable, vatAmount, pitAmount } = estimateQuarterTax({
+    year,
+    revenueBefore,
+    revenue,
+    annualRevenue,
+  });
   const saved = data.taxDeclarations
     .filter((item) => item.period === period)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
@@ -5974,7 +5991,7 @@ function TaxView({
   const remainingToThreshold = Math.max(0, threshold - annualRevenue);
   const reserve = vatAmount + pitAmount;
   const quarter = Number(period.slice(-1));
-  const deadline = new Date(year, quarter * 3, 0);
+  const deadline = quarterDeadline(year, quarter);
   const missingManualContact = periodOrders.filter(
     (order) => !order.phone || !order.address,
   ).length;
@@ -6103,11 +6120,11 @@ function TaxView({
         >
           <dl className="grid gap-3">
             <Summary
-              label="Ngưỡng doanh thu năm tham chiếu"
+              label="Mức doanh thu năm bắt đầu phải nộp thuế"
               value={money.format(threshold)}
             />
             <Summary
-              label={taxable ? "Doanh thu vượt ngưỡng" : "Còn tới ngưỡng"}
+              label={taxable ? "Doanh thu vượt mức" : "Còn cách mức này"}
               value={money.format(
                 taxable ? annualRevenue - threshold : remainingToThreshold,
               )}
@@ -6118,7 +6135,7 @@ function TaxView({
             />
             <Summary
               label="Tỷ lệ TNCN tham chiếu"
-              value={`${pitRate}% doanh thu`}
+              value={year >= 2026 ? `${pitRate}% phần vượt mức` : `${pitRate}% doanh thu`}
             />
             <Summary
               label="Hạn kê khai dự kiến"
@@ -6127,7 +6144,7 @@ function TaxView({
           </dl>
           <div className="mt-4">
             <div className="mb-2 flex justify-between text-xs font-bold text-[#64748b]">
-              <span>Tiến độ doanh thu tới ngưỡng</span>
+              <span>Doanh thu so với mức phải nộp thuế</span>
               <span>
                 {Math.min(100, (annualRevenue / threshold) * 100).toFixed(1)}%
               </span>
@@ -6140,9 +6157,14 @@ function TaxView({
             className={`mt-4 rounded-2xl px-4 py-3 text-sm font-semibold ${taxable ? "bg-[#fff1e8] text-[#b44b08]" : "bg-[#e0f2fe] text-[#0369a1]"}`}
           >
             {taxable
-              ? "Doanh thu năm đã trên ngưỡng tham chiếu. Hãy dành quỹ dự phòng và để kế toán kiểm tra phương pháp tính áp dụng."
-              : "Doanh thu ghi nhận trong hệ thống hiện dưới ngưỡng tham chiếu."}
+              ? "Doanh thu năm đã trên mức phải nộp thuế. Hãy để dành tiền thuế và nhờ kế toán kiểm tra cách tính."
+              : "Doanh thu trong hệ thống chưa vượt mức phải nộp thuế."}
           </p>
+          {year >= 2026 && annualRevenue > REVENUE_METHOD_LIMIT && (
+            <p className="mt-3 text-sm font-semibold text-[#b44b08]">
+              Doanh thu năm trên 3 tỷ: thuế TNCN phải tính theo thu nhập, không dùng số ước tính ở đây.
+            </p>
+          )}
         </Panel>
       </div>
       <Panel
@@ -6166,7 +6188,7 @@ function TaxView({
         <p className="mt-4 text-sm text-[#64748b]">
           Kỳ {period.replace("-Q", " quý ")} có{" "}
           {periodOrders.length + periodShopeeOrders.length} đơn hợp lệ; hạn hiển
-          thị là ngày cuối của tháng đầu quý kế tiếp.
+          thị là ngày cuối của tháng đầu quý kế tiếp, nếu trùng ngày nghỉ thì lùi sang ngày làm việc sau đó.
         </p>
       </Panel>
       <Panel
@@ -6230,7 +6252,7 @@ function TaxView({
           >
             Xem Nghị định 68/2026/NĐ-CP
           </a>
-          .
+          . Mức 1 tỷ đồng/năm theo Nghị định 141/2026/NĐ-CP.
         </p>
       </Panel>
       <Panel title="Lịch sử hồ sơ" subtitle="Các bản kê khai đã lưu">
@@ -6576,10 +6598,12 @@ function Panel({
 function Stat({
   label,
   value,
+  note,
   warning = false,
 }: {
   label: string;
   value: string;
+  note?: string;
   warning?: boolean;
 }) {
   return (
@@ -6590,6 +6614,7 @@ function Stat({
       >
         {value}
       </p>
+      {note && <p className="mt-1 text-xs text-[#64748b]">{note}</p>}
     </article>
   );
 }

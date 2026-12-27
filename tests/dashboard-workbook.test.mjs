@@ -301,7 +301,7 @@ test("captures complete manual orders and keeps inventory totals authoritative",
   assert.match(storeRoute, /setManualOrderStock\(state, order, deliveryUsesStock\(deliveryStatus\)\)/);
   assert.match(storeRoute, /for \(const item of order\.items\)/);
   assert.doesNotMatch(storeRoute, /addAudit\(state, "Sổ Excel"/);
-  assert.match(accounting, /const threshold = 500_000_000/);
+  assert.match(accounting, /estimateQuarterTax\(/);
   assert.match(accounting, /Checklist trước khi kê khai/);
 });
 
