@@ -2386,6 +2386,7 @@ export async function GET(request: Request) {
     orderCount: number;
     quantity: number;
     totalAmount: number;
+    unpaidOrders: number;
     hasAttention: boolean;
     channels: Record<string, number>;
     items: SoldItem[];
@@ -2398,6 +2399,7 @@ export async function GET(request: Request) {
         orderCount: 0,
         quantity: 0,
         totalAmount: 0,
+        unpaidOrders: 0,
         hasAttention: false,
         channels: {},
         items: [],
@@ -2405,6 +2407,7 @@ export async function GET(request: Request) {
       day.orderCount += 1;
       day.quantity += order.quantity;
       day.totalAmount += manualOrderRevenue(order);
+      if (!isPaidOrder(order.paymentStatus)) day.unpaidOrders += 1;
       day.hasAttention ||=
         order.deliveryStatus.includes("Hoàn") ||
         order.paymentStatus.includes("Chờ");
@@ -2431,6 +2434,7 @@ export async function GET(request: Request) {
       orderCount: 0,
       quantity: 0,
       totalAmount: 0,
+      unpaidOrders: 0,
       hasAttention: false,
       channels: {},
       items: [],
