@@ -2301,10 +2301,6 @@ function WorkbookView({
           <h2 className="text-lg font-black text-[#1f4e78]">
             Đơn hàng {monthLabel(selectedMonth)}
           </h2>
-          <p className="mt-1 text-sm text-[#445267]">
-            Đơn được tách theo nguồn bán. Tổng số đơn và nguồn đơn sẽ tự đồng bộ
-            sang Dashboard.
-          </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <ImportMonthlyWorkbook
@@ -2505,10 +2501,6 @@ function ShippingView({
           <h2 className="text-lg font-black text-[#1f4e78]">
             Vận chuyển {monthLabel(selectedMonth)}
           </h2>
-          <p className="mt-1 text-sm text-[#445267]">
-            Theo dõi SPX, Giao hàng nhanh, Viettel Post hoặc cách vận chuyển
-            khác trong từng bảng riêng.
-          </p>
         </div>
         <OptionManagerDialog
           group="shippingProviders"
@@ -2729,7 +2721,7 @@ function SizeExchangeView({ data, post, selectedMonth }: { data: StoreData; post
   const history = data.audit.filter((entry) => entry.action === "Đổi size" && entry.createdAt.startsWith(selectedMonth))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   return <div className="grid gap-6 xl:grid-cols-[0.82fr_1.18fr]">
-    <Panel title="Đổi size hàng" subtitle="Chọn đơn đã mua để trả size cũ và nhận size mới. Không thay đổi giá trị đơn hàng.">
+    <Panel title="Đổi size hàng">
       <div className="space-y-4">
         <label className="min-w-64 flex-1">Mã đơn cần đổi
           <select className="mt-2 w-full rounded-xl border p-3" value={orderId} onChange={(event) => setOrderId(event.target.value)}>
@@ -2741,7 +2733,7 @@ function SizeExchangeView({ data, post, selectedMonth }: { data: StoreData; post
         {!orders.length && <p className="text-sm text-slate-500">Chưa có đơn hàng có thể đổi size.</p>}
       </div>
     </Panel>
-    <Panel title="Lịch sử đổi size" subtitle={`${history.length} lần đổi · ${monthLabel(selectedMonth)}`}>
+    <Panel title="Lịch sử đổi size" subtitle={`${history.length} lần đổi`}>
       <DataTable headers={["Ngày", "Giờ", "Chi tiết đổi size"]}>
         {history.map((entry) => <TableRow key={entry.id}>
           <TableCell>{dateText(entry.createdAt)}</TableCell>
@@ -2778,7 +2770,7 @@ function ExchangeSizeDialog({ order, post, inline = false }: { order: Order; pos
         <label className="block">Ghi chú<Input name="note" /></label>
         <Button className={inline ? "w-full" : undefined} type="submit" disabled={busy || !order.items.length}>{busy ? "Đang lưu..." : "Lưu đổi size"}</Button>
       </form>;
-  if (inline) return <>{formContent}<p className="mt-4 rounded-xl bg-[#f0f9ff] p-3 text-sm text-[#64748b]">Trả size cũ vào kho, trừ size mới và cập nhật đơn hàng. Giá trị đơn và doanh thu giữ nguyên.</p></>;
+  if (inline) return <>{formContent}</>;
   return <Dialog open={open} onOpenChange={setOpen}>
     <DialogTrigger asChild><Button variant="outline" onClick={() => setIndex(0)}>Đổi size</Button></DialogTrigger>
     <DialogContent>
@@ -4063,7 +4055,7 @@ function SpreadsheetGrid({
   return (
     <Panel
       title={title}
-      subtitle={`${rows.length} dòng dữ liệu · cuộn ngang để xem đủ cột`}
+      subtitle={`${rows.length} dòng dữ liệu`}
       action={
         <Button variant="outline" onClick={exportCsv}>
           <FileSpreadsheet /> Xuất CSV
@@ -4422,7 +4414,6 @@ function ComboRulesManager({
     <div className="space-y-4">
       <Panel
         title="Cấu hình Logic Trừ Kho Theo Set / Combo"
-        subtitle="Thiết lập quy tắc trừ kho tự động khi bán 1 Set (trừ đồng thời các món con) hoặc bán lẻ từng món (chỉ trừ món tương ứng) cho bất kỳ mã hàng nào."
         action={
           <Button
             type="button"
@@ -4892,7 +4883,6 @@ function ProductsView({
               ? `Tồn kho cập nhật ngày ${dateText(`${latestSnapshot}T12:00:00`)}`
               : "Tồn kho hiện tại"
           }
-          subtitle="Tự động lấy từ bảng kiểm kho đã lưu gần nhất, tách theo S, M, L, Free size và Oversize"
         >
           {latestRows.length ? (
             <InventoryTable rows={latestRows} data={data} />
@@ -4964,10 +4954,6 @@ function InventoryCheckView({
             <h2 className="text-lg font-black text-[#1f4e78]">
               Kiểm kho hằng ngày
             </h2>
-            <p className="mt-1 text-sm text-[#445267]">
-              Chọn ngày, sửa số lượng ngay trong bảng rồi bấm Lưu ở từng dòng.
-              Tồn kho và dashboard sẽ dùng bản kiểm mới nhất.
-            </p>
           </div>
           <Field label="Ngày kiểm kho">
             <Input
@@ -5004,10 +4990,6 @@ function InventoryCheckView({
           <div>
             <p className="font-extrabold">
               Chưa có bảng kiểm ngày {dateText(`${checkDate}T12:00:00`)}
-            </p>
-            <p className="mt-1 text-sm text-[#64748b]">
-              Tạo bảng từ lần kiểm gần nhất để giữ đủ mã hàng, sau đó sửa số
-              lượng thực tế.
             </p>
           </div>
           <Button disabled={creating} onClick={() => void createFromLatest()}>
@@ -5250,13 +5232,6 @@ function StockEventView({
     <div className="grid gap-6 xl:grid-cols-[0.82fr_1.18fr]">
       <Panel
         title={kind}
-        subtitle={
-          isDefective
-            ? "Tách hàng hỏng, lỗi hoặc không thể bán khỏi tồn kho"
-            : isReturn
-              ? "Ghi nhận hàng khách trả đã thực tế quay về kho"
-              : "Ghi nhận số lượng hàng mới nhận vào kho"
-        }
       >
         <ActionForm
           submitLabel={
@@ -5414,15 +5389,15 @@ function StockEventView({
             </Field>
           </Row>
         </ActionForm>
-        <p className="mt-4 rounded-xl bg-[#f0f9ff] p-3 text-sm text-[#64748b]">
-          {isReturn && selectedSource
-            ? "Khi lưu, toàn bộ đơn đã chọn sẽ được đánh dấu Đã hoàn, loại khỏi doanh thu/công nợ và hàng trong đơn được trả lại kho."
-            : <>Sau khi lưu, hệ thống tự {isDefective ? "trừ" : "cộng"} số lượng trong bản kho của ngày ghi nhận. Dashboard dùng bản kho mới nhất nên không cần nhập lại lần nữa.</>}
-        </p>
+        {isReturn && selectedSource && (
+          <p className="mt-4 rounded-xl bg-[#f0f9ff] p-3 text-sm text-[#64748b]">
+            Khi lưu, toàn bộ đơn đã chọn sẽ được đánh dấu Đã hoàn, loại khỏi doanh thu/công nợ và hàng trong đơn được trả lại kho.
+          </p>
+        )}
       </Panel>
       <Panel
         title={`Lịch sử ${kind.toLowerCase()}`}
-        subtitle={`${history.length} lần ghi nhận trong ${monthLabel(selectedMonth).toLowerCase()}`}
+        subtitle={`${history.length} lần ghi nhận`}
       >
         <DataTable
           headers={[
@@ -5517,7 +5492,7 @@ function StockEventView({
 
 function MonthlyPlatformFee({ month, amount, post }: { month: string; amount: number; post: Post }) {
   const [saving, setSaving] = useState(false);
-  return <Panel title={`Phí sàn · ${monthLabel(month)}`} subtitle="Nhập tổng phí sàn của tháng. Số này thay thế phí sàn trên dashboard, không cộng thêm phí trong từng đơn Shopee.">
+  return <Panel title={`Phí sàn · ${monthLabel(month)}`} subtitle="Không ghi lại phí này vào tiền chi.">
     <form className="flex flex-wrap items-end gap-4" onSubmit={async (event) => {
       event.preventDefault();
       const value = Number(new FormData(event.currentTarget).get("fee"));
@@ -5529,7 +5504,6 @@ function MonthlyPlatformFee({ month, amount, post }: { month: string; amount: nu
       <Field label="Tổng phí sàn (đ)"><Input key={amount} name="fee" type="number" min="0" step="1" required defaultValue={amount} /></Field>
       <Button type="submit" disabled={saving}>{saving ? "Đang lưu…" : "Lưu phí sàn"}</Button>
     </form>
-    <p className="mt-3 text-sm text-slate-500">Chi phí = tiền chi + phí sàn. Phí vận chuyển được cộng vào tổng đơn của khách và không tính vào chi phí. Không ghi phí sàn này thêm vào tiền chi để tránh tính hai lần.</p>
   </Panel>;
 }
 
@@ -5570,9 +5544,6 @@ function CashView({
             <Printer className="h-5 w-5 text-sky-600" />
             In sổ thuế & kế toán (Thông tư 88/2021/TT-BTC)
           </h3>
-          <p className="mt-0.5 text-xs text-slate-500">
-            Xuất file in PDF/A4 hoặc Excel chuẩn biểu mẫu S1-HKD, S2-HKD, S3-HKD dùng để kê khai thuế và đối soát.
-          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button
@@ -5618,14 +5589,11 @@ function CashView({
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        <CashSummaryCard label="Thu kinh doanh" value={income} tone="good" note="Tiền bán hàng; không gồm vốn và vay" />
-        <CashSummaryCard label="Chi phí" value={expense} tone="expense" note="Chỉ các khoản chi hoạt động" />
-        <CashSummaryCard label="Vốn góp trừ rút" value={capitalNet} tone="capital" note="Vốn vào − rút vốn" />
-        <CashSummaryCard label="Tiền vay trừ trả nợ" value={debtNet} tone="debt" note="Tiền vay − trả gốc" />
-        <CashSummaryCard label="Tiền vào trừ tiền ra" value={netMovement} tone={netMovement >= 0 ? "good" : "expense"} note="Gồm bán hàng, chi phí, vốn và vay" />
-      </div>
-      <div className="rounded-2xl border border-[#bae6fd] bg-[#f0f9ff] p-4 text-sm leading-6 text-[#445267]">
-        <b className="text-[#0c4a6e]">Nguyên tắc:</b> Thu bán hàng mới là thu kinh doanh; Chi mới tính vào chi phí. Vốn, rút vốn, vay và trả nợ chỉ làm thay đổi dòng tiền, không làm thay đổi doanh thu hay lợi nhuận.
+        <CashSummaryCard label="Thu kinh doanh" value={income} tone="good" />
+        <CashSummaryCard label="Chi phí" value={expense} tone="expense" />
+        <CashSummaryCard label="Vốn góp trừ rút" value={capitalNet} tone="capital" />
+        <CashSummaryCard label="Tiền vay trừ trả nợ" value={debtNet} tone="debt" />
+        <CashSummaryCard label="Tiền vào trừ tiền ra" value={netMovement} tone={netMovement >= 0 ? "good" : "expense"} />
       </div>
     {CASH_FLOW_TYPES.map((type) => {
       const rows = data.cash.filter(c => c.type === type).sort((a, b) => b.transactionDate.slice(0, 10).localeCompare(a.transactionDate.slice(0, 10)) || b.id - a.id);
@@ -5634,7 +5602,7 @@ function CashView({
     <Panel
       key={type}
       title={`Sổ ${type.toLowerCase()}`}
-      subtitle={`${monthLabel(selectedMonth)} · ${rows.length} giao dịch · Tổng ${money.format(rows.reduce((sum, row) => sum + rowAmount(row), 0))}`}
+      subtitle={`${rows.length} giao dịch · Tổng ${money.format(rows.reduce((sum, row) => sum + rowAmount(row), 0))}`}
       action={
         <div className="flex items-center gap-2">
           {["Thu", "Chi"].includes(type) && (
@@ -5740,9 +5708,9 @@ function CashView({
   );
 }
 
-function CashSummaryCard({ label, value, note, tone }: { label: string; value: number; note: string; tone: "good" | "expense" | "capital" | "debt" }) {
+function CashSummaryCard({ label, value, tone }: { label: string; value: number; tone: "good" | "expense" | "capital" | "debt" }) {
   const toneClass = { good: "bg-emerald-50 text-emerald-800", expense: "bg-amber-50 text-amber-800", capital: "bg-sky-50 text-sky-800", debt: "bg-violet-50 text-violet-800" }[tone];
-  return <article className={`rounded-3xl p-4 ${toneClass}`}><p className="text-xs font-bold uppercase tracking-wide opacity-70">{label}</p><p className="mt-2 text-xl font-black">{value < 0 ? "−" : ""}{money.format(Math.abs(value))}</p><p className="mt-2 text-xs font-semibold opacity-70">{note}</p></article>;
+  return <article className={`rounded-3xl p-4 ${toneClass}`}><p className="text-xs font-bold uppercase tracking-wide opacity-70">{label}</p><p className="mt-2 text-xl font-black">{value < 0 ? "−" : ""}{money.format(Math.abs(value))}</p></article>;
 }
 
 function ReportsView({
@@ -5784,14 +5752,14 @@ function ReportsView({
   const max = Math.max(...channels.map((c) => c.value), 1);
   return (
     <div className="grid gap-6 xl:grid-cols-[1.2fr_1fr]">
-      <Panel title="Doanh thu theo kênh" subtitle="Không tính các đơn đã hoàn">
+      <Panel title="Doanh thu theo kênh">
         <div className="space-y-5">
           {channels.map((c) => (
             <Metric key={c.name} label={c.name} value={c.value} max={max} />
           ))}
         </div>
       </Panel>
-      <Panel title="Tóm tắt tháng" subtitle="Số liệu phục vụ quản lý">
+      <Panel title="Tóm tắt tháng">
         <dl className="grid grid-cols-2 gap-3">
           <Summary
             label="Đơn hàng hợp lệ"
@@ -5832,7 +5800,6 @@ function AuditHistory({ audit }: { audit: Audit[] }) {
   return (
     <Panel
       title="Lịch sử thay đổi"
-      subtitle="Tách theo ngày, hiển thị chính xác đến phút"
       action={<History className="size-5 text-[#64748b]" />}
     >
       <div className="space-y-6">
@@ -6013,9 +5980,6 @@ function TaxView({
       <section className="flex flex-col justify-between gap-4 rounded-2xl border border-[#bae6fd] bg-white p-5 shadow-sm lg:flex-row lg:items-center">
         <div>
           <h2 className="text-lg font-extrabold">Bảng kê khai thuế theo quý</h2>
-          <p className="mt-1 text-sm text-[#64748b]">
-            Tổng hợp doanh thu từ đơn hàng (không tính tiền ship) và lưu hồ sơ nháp nội bộ.
-          </p>
         </div>
         <div className="flex flex-wrap items-end gap-3">
           <Field label="Kỳ kê khai">
@@ -6108,7 +6072,6 @@ function TaxView({
         </Panel>
         <Panel
           title="Theo dõi nghĩa vụ thuế"
-          subtitle="Ước tính nội bộ cho hoạt động bán lẻ hàng hóa"
         >
           <dl className="grid gap-3">
             <Summary
@@ -6161,7 +6124,6 @@ function TaxView({
       </div>
       <Panel
         title="Checklist trước khi kê khai"
-        subtitle="Các điểm dữ liệu nên rà soát để hồ sơ dễ đối chiếu"
       >
         <div className="grid gap-3 md:grid-cols-3">
           <Summary
@@ -6177,18 +6139,13 @@ function TaxView({
             value={`${missingCashReference} dòng`}
           />
         </div>
-        <p className="mt-4 text-sm text-[#64748b]">
-          Kỳ {period.replace("-Q", " quý ")} có{" "}
-          {periodOrders.length + periodShopeeOrders.length} đơn hợp lệ; hạn hiển
-          thị là ngày cuối của tháng đầu quý kế tiếp, nếu trùng ngày nghỉ thì lùi sang ngày làm việc sau đó.
-        </p>
       </Panel>
       <Panel
         title="Lưu hồ sơ kê khai"
         subtitle={
           saved
             ? `Đã có hồ sơ ${saved.status.toLowerCase()} cho kỳ này`
-            : "Tạo bản nháp để kế toán kiểm tra trước khi nộp"
+            : undefined
         }
       >
         <ActionForm
@@ -6247,7 +6204,7 @@ function TaxView({
           . Mức 1 tỷ đồng/năm theo Nghị định 141/2026/NĐ-CP.
         </p>
       </Panel>
-      <Panel title="Lịch sử hồ sơ" subtitle="Các bản kê khai đã lưu">
+      <Panel title="Lịch sử hồ sơ">
         <DataTable
           headers={[
             "Kỳ",
