@@ -10,6 +10,7 @@ import {
 import { mutateJsonState, readJsonState } from "@/lib/d1-json-store";
 import { vietnamProvinceFromAddress } from "@/lib/vietnam-province";
 import { isCashFlowType } from "@/lib/cash-flow";
+import { previousPeriod, vietnamToday } from "@/lib/dashboard-period";
 import { isTopProductsChart, rankTopProducts, type TopProductsChart } from "@/lib/top-products";
 import {
   DEFAULT_TELEGRAM_SETTINGS,
@@ -2470,6 +2471,33 @@ export async function GET(request: Request) {
   const capitalOut = monthCash.filter((entry) => entry.type === "Rút vốn").reduce((sum, entry) => sum + entry.amount, 0);
   const capitalNet = capitalIn - capitalOut;
   const monthReceived = monthRevenue - monthExpense;
+  const unpaidOrders = monthOrders.filter(
+    (order) => !isPaidOrder(order.paymentStatus),
+  );
+  const revenueOrderCount =
+    monthOrders.length - unpaidOrders.length + monthShopeeOrders.length;
+  const previousRange = previousPeriod(
+    periodMode,
+    { start: periodStart, end: periodEnd },
+    vietnamToday(),
+  );
+  const inPreviousPeriod = (value: string) => {
+    const key = value.slice(0, 10);
+    return key >= previousRange.start && key <= previousRange.end;
+  };
+  const previousOrders = activeOrders.filter((order) =>
+    inPreviousPeriod(order.orderDate),
+  );
+  const previousShopeeOrders = validShopeeOrders.filter((order) =>
+    inPreviousPeriod(order.date),
+  );
+  const previous = {
+    ...previousRange,
+    orders: previousOrders.length + previousShopeeOrders.length,
+    revenue:
+      previousOrders.reduce((sum, order) => sum + manualOrderRevenue(order), 0) +
+      previousShopeeOrders.reduce((sum, order) => sum + order.revenue, 0),
+  };
   const cashExpenses: Array<{
     id: number | string;
     date: string;
@@ -2652,9 +2680,13 @@ export async function GET(request: Request) {
         monthOrders.reduce((sum, order) => sum + order.quantity, 0) +
         monthShopeeOrders.reduce((sum, order) => sum + order.quantity, 0),
       averageOrderValue:
-        monthOrders.length + monthShopeeOrders.length
-          ? monthRevenue / (monthOrders.length + monthShopeeOrders.length)
-          : 0,
+        revenueOrderCount ? monthRevenue / revenueOrderCount : 0,
+      unpaidOrders: unpaidOrders.length,
+      unpaidAmount: unpaidOrders.reduce(
+        (sum, order) =>
+          sum + Math.max(0, order.totalAmount - (order.shippingFee || 0)),
+        0,
+      ),
       platformFees,
       cashExpense,
       canceledOrders: canceledMonthOrders.length,
@@ -2675,6 +2707,7 @@ export async function GET(request: Request) {
     channelSummary,
     citySummary,
     topProducts,
+    previous,
   });
 }
 
