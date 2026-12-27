@@ -409,7 +409,7 @@ test("opens overview lists for monthly orders, low stock, and out of stock", asy
     "utf8",
   );
 
-  assert.match(accounting, /label=\{`Đơn trong \$\{periodLabel\.toLowerCase\(\)\}`\}/);
+  assert.match(accounting, /label="Đơn trong kỳ"/);
   assert.match(accounting, /label="Mã sắp hết"/);
   assert.match(accounting, /label="Mã hết"/);
   assert.match(accounting, /setDetail\("orders"\)/);

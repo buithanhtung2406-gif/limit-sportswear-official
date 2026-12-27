@@ -1065,7 +1065,7 @@ export default function KeToan() {
             <div>
               <h1 className="text-xl font-extrabold">{tabTitle(tab)}</h1>
               <p className="text-sm text-[#64748b]">
-                LIMIT SPORTSWEAR · {new Date().toLocaleDateString("vi-VN")}
+                LIMIT SPORTSWEAR
               </p>
             </div>
           </div>
@@ -1116,10 +1116,9 @@ export default function KeToan() {
             onUnlock={() => setUnlockOpen(true)}
           />
           {tab === "overview" && (
-            <section className="flex flex-wrap items-end gap-3 rounded-2xl border border-[#bae6fd] bg-white p-4 shadow-sm">
+            <section className="flex flex-wrap items-center gap-3 rounded-2xl border border-[#bae6fd] bg-white p-4 shadow-sm">
               <div className="mr-2">
                 <p className="font-extrabold">Tùy chỉnh dashboard</p>
-                <p className="text-xs text-[#64748b]">Chọn kỳ xem và đổi kiểu biểu đồ ngay trên từng ô.</p>
               </div>
               <div className="flex rounded-xl bg-[#e0f2fe] p-1">
                 <Button type="button" size="sm" variant={dashboardPeriod === "month" ? "default" : "ghost"} onClick={() => setDashboardPeriod("month")}>Theo tháng</Button>
@@ -1130,22 +1129,20 @@ export default function KeToan() {
                   <Input type="date" value={weekAnchor} min={`${selectedMonth}-01`} max={`${selectedMonth}-31`} onChange={(event) => setWeekAnchor(event.target.value)} className="w-48" />
                 </Field>
               )}
-              <p className="text-sm font-bold text-[#0369a1]">{dashboardPeriodLabel}</p>
+              {dashboardPeriod === "week" && <p className="text-sm font-bold text-[#0369a1]">{dashboardPeriodLabel}</p>}
               {dashboardPeriod === "week" && <p className="text-xs text-[#64748b]">Phí sàn nhập theo tháng chỉ hiển thị ở chế độ tháng.</p>}
             </section>
           )}
           <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <Stat
-              label={`Doanh thu ${dashboardPeriodLabel.toLowerCase()}`}
+              label="Doanh thu"
               value={money.format(revenue)}
-              note="Đơn đã thanh toán và đơn Shopee"
             />
-            <Stat label="Tiền thực nhận" value={money.format(income)} note="Tiền trong Sổ thu và đơn Shopee, chưa trừ chi phí" />
-            <Stat label="Chi phí" value={money.format(expense)} note="Tiền trong Sổ chi và phí sàn" />
+            <Stat label="Tiền thực nhận" value={money.format(income)} />
+            <Stat label="Chi phí" value={money.format(expense)} />
             <Stat
               label="Khách chưa trả"
               value={money.format(outstanding)}
-              note="Gồm cả tiền ship; dashboard không tính tiền ship"
               warning
             />
           </section>
@@ -1428,7 +1425,6 @@ function PublicDashboardSettings({
   return (
     <Panel
       title="Cấu hình Dashboard công khai"
-      subtitle="Các lựa chọn dưới đây áp dụng cho trang Dashboard ngoài trang kế toán và được giữ lại sau khi tải lại."
       action={<Link href="/" target="_blank"><Button variant="outline">Mở Dashboard</Button></Link>}
     >
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -1585,11 +1581,10 @@ function Overview({
       <div className="grid gap-6 xl:grid-cols-[1.4fr_1fr]">
         <Panel
           title="Việc cần xử lý"
-          subtitle="Bấm vào từng mục để xem danh sách chi tiết"
         >
           <div className="grid gap-3 sm:grid-cols-3">
             <Quick
-              label={`Đơn trong ${periodLabel.toLowerCase()}`}
+              label="Đơn trong kỳ"
               value={orderRows.length}
               onClick={() => setDetail("orders")}
             />
@@ -1618,8 +1613,7 @@ function Overview({
           )}
         </Panel>
         <Panel
-          title={`Dòng tiền · ${periodLabel}`}
-          subtitle="Biểu đồ dùng đúng số liệu ở các ô tổng quan"
+          title="Dòng tiền"
           action={<ChartTypeSelect value={cashChart} onChange={(value) => setCashChart(value as typeof cashChart)} options={[{ value: "bar", label: "Biểu đồ cột" }, { value: "line", label: "Biểu đồ đường" }, { value: "area", label: "Biểu đồ miền" }]} />}
         >
           <DashboardChart rows={cashChartRows} type={cashChart} moneyValues />
@@ -1628,14 +1622,12 @@ function Overview({
       <div className="mt-6 grid gap-6 xl:grid-cols-2">
         <Panel
           title="Đơn hàng theo nguồn"
-          subtitle={`Các đơn trong ${periodLabel.toLowerCase()}`}
           action={<ChartTypeSelect value={sourceChart} onChange={(value) => setSourceChart(value as typeof sourceChart)} options={[{ value: "bar", label: "Biểu đồ cột" }, { value: "pie", label: "Biểu đồ tròn" }]} />}
         >
           <DashboardChart rows={sourceChartRows} type={sourceChart} />
         </Panel>
         <Panel
           title="Tình trạng tồn kho"
-          subtitle="Theo lần kiểm kho gần nhất trong kỳ đang xem"
           action={<ChartTypeSelect value={stockChart} onChange={(value) => setStockChart(value as typeof stockChart)} options={[{ value: "bar", label: "Biểu đồ cột" }, { value: "pie", label: "Biểu đồ tròn" }]} />}
         >
           <DashboardChart rows={stockChartRows} type={stockChart} />
@@ -6598,12 +6590,10 @@ function Panel({
 function Stat({
   label,
   value,
-  note,
   warning = false,
 }: {
   label: string;
   value: string;
-  note?: string;
   warning?: boolean;
 }) {
   return (
@@ -6614,7 +6604,6 @@ function Stat({
       >
         {value}
       </p>
-      {note && <p className="mt-1 text-xs text-[#64748b]">{note}</p>}
     </article>
   );
 }
