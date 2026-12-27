@@ -13,7 +13,7 @@ test("staff portal password helpers still validate cleanly when used", async () 
   assert.equal(await verifyStaffPassword("wrong-pass", record), false);
 });
 
-test("staff portal opens directly without login, hides accounting links, and isolates sensitive actions", async () => {
+test("staff portal opens directly unless a password is required, hides accounting links, and isolates sensitive actions", async () => {
   const storeRoute = await readFile(
     new URL("../app/api/store/route.ts", import.meta.url),
     "utf8",
@@ -40,6 +40,10 @@ test("staff portal opens directly without login, hides accounting links, and iso
   assert.match(storeRoute, /current\.settings\.staffAccess\?\.enabled \?\? true/);
   assert.doesNotMatch(staffPage, /redirect\("\/nhap-don\/dang-nhap"\)/);
   assert.match(staffLoginPage, /redirect\("\/nhap-don"\)/);
+
+  assert.match(staffPage, /staff\?\.requirePassword && !\(await isStaffSession\(staff\)\)/);
+  assert.match(storeRoute, /staffLoggedIn \? order\.customerName/);
+  assert.match(storeRoute, /state\.spxRows = mergeShipments\(state\.spxRows, parsed\)/);
 
   // No link or reference to accounting admin page on staff portal
   assert.doesNotMatch(staffPortal, /\/ke-toan/);

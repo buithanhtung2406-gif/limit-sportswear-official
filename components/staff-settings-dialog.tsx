@@ -19,6 +19,7 @@ type Post = (payload: unknown, success: string) => Promise<unknown>;
 
 export type PublicStaffAccessSettings = {
   enabled?: boolean;
+  requirePassword?: boolean;
   hasPassword?: boolean;
   sessionVersion?: number;
   updatedAt?: string;
@@ -37,12 +38,16 @@ export function StaffSettingsDialog({
 }: StaffSettingsDialogProps) {
   const [open, setOpen] = useState(false);
   const [enabled, setEnabled] = useState(settings?.enabled ?? true);
+  const [requirePassword, setRequirePassword] = useState(settings?.requirePassword ?? false);
+  const [password, setPassword] = useState("");
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
   const [portalUrl, setPortalUrl] = useState("/nhap-don");
 
   useEffect(() => {
     setEnabled(settings?.enabled ?? true);
+    setRequirePassword(settings?.requirePassword ?? false);
+    setPassword("");
     if (typeof window !== "undefined") {
       setPortalUrl(`${window.location.origin}/nhap-don`);
     }
@@ -66,6 +71,8 @@ export function StaffSettingsDialog({
         {
           action: "saveStaffSettings",
           enabled,
+          requirePassword,
+          password: requirePassword ? password : "",
         },
         enabled
           ? "Đã bật trang nhập đơn cho nhân viên."
@@ -100,7 +107,7 @@ export function StaffSettingsDialog({
             Link nhập đơn cho nhân viên
           </DialogTitle>
           <DialogDescription>
-            Nhân viên mở link bên dưới để nhập đơn trực tiếp, không cần đăng nhập và không thấy dữ liệu kế toán.
+            Nhân viên mở link bên dưới để nhập đơn và không thấy dữ liệu kế toán. Nên đặt mật khẩu để người lạ có link không vào được.
           </DialogDescription>
         </DialogHeader>
 
@@ -154,6 +161,36 @@ export function StaffSettingsDialog({
               className="h-5 w-5 accent-emerald-600"
             />
           </label>
+
+          <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3.5">
+            <label className="flex cursor-pointer items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-bold text-slate-800">Cần mật khẩu để vào</p>
+                <p className="text-xs text-slate-500">
+                  Khi không đặt mật khẩu, tên khách trong danh sách đơn sẽ bị ẩn.
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={requirePassword}
+                onChange={(e) => setRequirePassword(e.target.checked)}
+                className="h-5 w-5 accent-emerald-600"
+              />
+            </label>
+            {requirePassword && (
+              <div className="grid gap-2">
+                <Label htmlFor="staff-new-password">Mật khẩu cho nhân viên</Label>
+                <Input
+                  id="staff-new-password"
+                  type="password"
+                  autoComplete="new-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={settings?.requirePassword ? "Để trống nếu giữ mật khẩu cũ" : "Ít nhất 8 ký tự"}
+                />
+              </div>
+            )}
+          </div>
 
           <div className="flex items-center justify-end gap-2 border-t pt-3">
             <Button type="button" variant="outline" onClick={() => setOpen(false)}>

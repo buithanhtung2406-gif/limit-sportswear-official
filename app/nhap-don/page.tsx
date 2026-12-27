@@ -1,7 +1,8 @@
 import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { appState } from "@/db/schema";
-import { isAdminSession, type StaffAccessSettings } from "@/lib/admin-auth";
+import { isAdminSession, isStaffSession, type StaffAccessSettings } from "@/lib/admin-auth";
+import { StaffLogin } from "@/components/staff-login";
 import { StaffOrderPortal } from "@/components/staff-order-portal";
 
 export const dynamic = "force-dynamic";
@@ -17,7 +18,8 @@ export default async function StaffPortalPage() {
           settings?: { staffAccess?: StaffAccessSettings };
         })
       : null;
-    const enabled = parsed?.settings?.staffAccess?.enabled ?? true;
+    const staff = parsed?.settings?.staffAccess;
+    const enabled = staff?.enabled ?? true;
     if (!enabled) {
       return (
         <main className="grid min-h-screen place-items-center bg-slate-50 px-5 text-slate-900">
@@ -30,6 +32,7 @@ export default async function StaffPortalPage() {
         </main>
       );
     }
+    if (staff?.requirePassword && !(await isStaffSession(staff))) return <StaffLogin />;
   }
   return <StaffOrderPortal />;
 }

@@ -142,6 +142,10 @@ export function StaffOrderPortal() {
     try {
       const res = await fetch("/api/store?view=staff", { cache: "no-store" });
       const json = (await res.json()) as StaffPortalData & { error?: string };
+      if (res.status === 401) {
+        window.location.reload();
+        return;
+      }
       if (!res.ok) {
         toast.error(json.error || "Không tải được dữ liệu nhập đơn.");
         return;

@@ -10,6 +10,7 @@ import {
 import { mutateJsonState, readJsonState } from "@/lib/d1-json-store";
 import { vietnamProvinceFromAddress } from "@/lib/vietnam-province";
 import { isCashFlowType } from "@/lib/cash-flow";
+import { mergeShipments } from "@/lib/spx-import";
 import { previousPeriod, vietnamToday } from "@/lib/dashboard-period";
 import { isTopProductsChart, rankTopProducts, type TopProductsChart } from "@/lib/top-products";
 import {
@@ -2254,6 +2255,10 @@ export async function GET(request: Request) {
     if (!adminOk && !staffEnabled) {
       return jsonError("Cổng nhập đơn hiện đang tạm đóng.", 403);
     }
+    const staffLoggedIn = adminOk || (await isStaffSession(data.settings.staffAccess));
+    if (!staffLoggedIn && data.settings.staffAccess?.requirePassword) {
+      return jsonError("Hãy nhập mật khẩu để vào trang nhập đơn.", 401);
+    }
     const today = todayInVietnam();
     const latestSnapshot = data.inventoryRows.reduce(
       (latest, row) => (row.snapshotDate > latest ? row.snapshotDate : latest),
@@ -2269,7 +2274,8 @@ export async function GET(request: Request) {
         id: order.id,
         code: order.code,
         orderDate: order.orderDate,
-        customerName: order.customerName,
+        // Ai có link cũng mở được khi chưa đặt mật khẩu, nên không gửi tên khách.
+        customerName: staffLoggedIn ? order.customerName : "Khách (đã ẩn tên)",
         salesChannel: order.salesChannel,
         productName: order.productName,
         color: order.color,
@@ -2321,6 +2327,7 @@ export async function GET(request: Request) {
   if (!dashboardView && (await isAdminSession())) {
     const safeStaffAccess = {
       enabled: data.settings.staffAccess?.enabled ?? true,
+      requirePassword: Boolean(data.settings.staffAccess?.requirePassword),
       hasPassword: Boolean(data.settings.staffAccess?.passwordHash),
       sessionVersion: data.settings.staffAccess?.sessionVersion ?? 0,
       updatedAt: data.settings.staffAccess?.updatedAt || "",
@@ -2730,6 +2737,12 @@ export async function POST(request: Request) {
       if (!staffAuthed) {
         return jsonError("Cổng nhập đơn hiện đang tạm đóng.", 403);
       }
+      if (
+        current.settings.staffAccess?.requirePassword &&
+        !(await isStaffSession(current.settings.staffAccess))
+      ) {
+        return jsonError("Phiên nhập đơn đã hết hạn. Hãy tải lại trang và nhập mật khẩu.", 401);
+      }
     }
     if (!staffAuthed) {
       return jsonError("Phiên đăng nhập đã hết hạn hoặc bạn không có quyền thực hiện thao tác này.", 401);
@@ -2929,11 +2942,17 @@ export async function POST(request: Request) {
     if (action === "saveStaffSettings") {
       const enabled = Boolean(body.enabled);
       const rawPassword = String(body.password ?? "").trim();
-      if (rawPassword && rawPassword.length < 4) {
-        return jsonError("Mật khẩu cổng nhân viên phải có ít nhất 4 ký tự.");
+      if (rawPassword && rawPassword.length < 8) {
+        return jsonError("Mật khẩu cổng nhân viên phải có ít nhất 8 ký tự.");
       }
       const { data: current } = await readState();
       const prevStaff = current.settings.staffAccess;
+      const requirePassword =
+        body.requirePassword === undefined
+          ? Boolean(rawPassword || prevStaff?.requirePassword)
+          : Boolean(body.requirePassword);
+      if (requirePassword && !rawPassword && !(prevStaff?.requirePassword && prevStaff.passwordHash))
+        return jsonError("Hãy đặt mật khẩu cho trang nhập đơn.");
       const nextStaff: StaffAccessSettings = rawPassword
         ? await buildStaffAccessRecord(rawPassword, prevStaff, enabled)
         : {
@@ -2943,6 +2962,7 @@ export async function POST(request: Request) {
             sessionVersion: (prevStaff?.sessionVersion ?? 1) + (enabled ? 0 : 1),
             updatedAt: new Date().toISOString(),
           };
+      nextStaff.requirePassword = requirePassword;
 
       await mutateState((state) => {
         state.settings.staffAccess = nextStaff;
@@ -2951,13 +2971,14 @@ export async function POST(request: Request) {
           "Cài đặt",
           0,
           "Cập nhật cổng nhân viên",
-          `${enabled ? "Bật" : "Tắt"} cổng nhân viên`,
+          `${enabled ? "Bật" : "Tắt"} cổng nhân viên · ${requirePassword ? "cần mật khẩu" : "không cần mật khẩu"}`,
         );
       });
       return NextResponse.json({
         ok: true,
         staffAccess: {
           enabled: nextStaff.enabled,
+          requirePassword,
           hasPassword: Boolean(nextStaff.passwordHash),
           sessionVersion: nextStaff.sessionVersion,
           updatedAt: nextStaff.updatedAt || "",
@@ -4569,13 +4590,7 @@ export async function POST(request: Request) {
             throw new Error(
               `Không tìm thấy vận đơn SPX thuộc tháng ${month.slice(5, 7)}/${month.slice(0, 4)}.`,
             );
-          const incomingCodes = new Set(parsed.map((row) => row.trackingCode));
-          state.spxRows = state.spxRows.filter(
-            (row) =>
-              !row.createDate.startsWith(month) &&
-              !incomingCodes.has(row.trackingCode),
-          );
-          state.spxRows.unshift(...parsed);
+          state.spxRows = mergeShipments(state.spxRows, parsed);
           imported = parsed.length;
         }
         addAudit(

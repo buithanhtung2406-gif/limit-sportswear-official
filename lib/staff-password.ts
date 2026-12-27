@@ -3,6 +3,7 @@ export const PBKDF2_ITERATIONS = 100_000;
 
 export type StaffAccessSettings = {
   enabled: boolean;
+  requirePassword?: boolean;
   passwordHash?: string;
   salt?: string;
   sessionVersion: number;

@@ -2249,7 +2249,7 @@ function ImportMonthlyWorkbook({
         !window.confirm(
           sheet === "shopee"
             ? `Nhập ${rows.length} dòng vào ${monthLabel(month)}? Đơn trùng mã sẽ được cập nhật, các đơn khác giữ nguyên. File phải chứa đủ các sản phẩm của từng đơn.`
-            : `Thay dữ liệu ${sheet.toUpperCase()} của ${monthLabel(month)} bằng ${rows.length} dòng trong file này?`,
+            : `Nhập ${rows.length} vận đơn ${sheet.toUpperCase()} vào ${monthLabel(month)}? Vận đơn trùng mã sẽ được cập nhật, các vận đơn khác giữ nguyên.`,
         )
       )
         return;
