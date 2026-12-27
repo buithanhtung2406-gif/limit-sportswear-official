@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { getDb, getRuntimeEnv } from "@/db";
 import { adminCredentials } from "@/db/schema";
+import { vietnamMonthKey } from "@/lib/dates";
 
 import {
   derivePasswordHash,
@@ -54,13 +55,6 @@ async function expectedSessionValue() {
   return `${token}.${record?.sessionVersion ?? 1}`;
 }
 
-function currentMonthInVietnam() {
-  const parts = new Intl.DateTimeFormat("en", { timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit" }).formatToParts(new Date());
-  const year = parts.find((part) => part.type === "year")?.value;
-  const month = parts.find((part) => part.type === "month")?.value;
-  return year && month ? `${year}-${month}` : new Date().toISOString().slice(0, 7);
-}
-
 async function signPastMonthPayload(payload: string) {
   const token = getRuntimeEnv().ADMIN_SESSION_TOKEN;
   if (!token) return null;
@@ -70,7 +64,7 @@ async function signPastMonthPayload(payload: string) {
 }
 
 export function isPastMonth(month: string) {
-  return /^\d{4}-\d{2}$/.test(month) && month < currentMonthInVietnam();
+  return /^\d{4}-\d{2}$/.test(month) && month < vietnamMonthKey();
 }
 
 export async function createPastMonthUnlockValue(month: string) {

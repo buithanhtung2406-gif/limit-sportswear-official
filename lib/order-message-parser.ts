@@ -1,3 +1,5 @@
+import { catalogIdentityKey, productPriceKey } from "./combo-rules.ts";
+
 export type ParserProduct = {
   id: number;
   sku: string;
@@ -571,7 +573,7 @@ function getComponentDefinitions(
     if (!normName) continue;
     if (
       /\b(full\s*set|fullset|ca bo|nguyen bo)\b/.test(normName) ||
-      parserProductPriceKey(row.sku, row.name, rules) === `${upperSku}:full-set`
+      productPriceKey(row.sku, row.name, rules) === `${upperSku}:full-set`
     ) {
       continue;
     }
@@ -652,83 +654,6 @@ function findComponentMentions(
   return nonOverlapping;
 }
 
-export function parserIdentityKey(skuValue: unknown, nameValue: unknown): string {
-  const sku = String(skuValue ?? "").trim().toUpperCase();
-  const name = normalizeTextVi(nameValue).replace(/[^a-z0-9]+/g, " ").trim();
-  return `${sku}:${name}`;
-}
-
-export function parserProductPriceKey(
-  skuValue: unknown,
-  nameValue: unknown,
-  comboRules?: ParserComboRule[],
-): string {
-  const [sku, name] = parserIdentityKey(skuValue, nameValue).split(":");
-  const rules = comboRules || [];
-  const currentRule = rules.find(
-    (r) => r.sku.trim().toUpperCase() === sku,
-  );
-  if (currentRule) {
-    if (sku === "S002" && (name.includes("bra") || name === "bra")) {
-      return "S002:bra";
-    }
-    const fullSetSlug = normalizeTextVi(currentRule.fullSetLabel || "Full set")
-      .replace(/[^a-z0-9]+/g, " ")
-      .trim();
-    if (
-      !name ||
-      name === "set" ||
-      (fullSetSlug && name === fullSetSlug) ||
-      name.includes("full set")
-    ) {
-      return `${currentRule.sku}:full-set`;
-    }
-    const matchedComps = currentRule.components.filter((comp) => {
-      const compNorm = normalizeTextVi(comp.name).replace(/[^a-z0-9]+/g, " ").trim();
-      if (comp.keywords && comp.keywords.length > 0) {
-        return comp.keywords.some((kw) => {
-          const kwNorm = normalizeTextVi(kw).replace(/[^a-z0-9]+/g, " ").trim();
-          return Boolean(kwNorm && name.includes(kwNorm));
-        });
-      }
-      return Boolean(compNorm && name.includes(compNorm));
-    });
-    if (matchedComps.length > 1) {
-      return `${currentRule.sku}:full-set`;
-    }
-    if (matchedComps.length === 1) {
-      return `${currentRule.sku}:${matchedComps[0].key}`;
-    }
-    if (name.includes("set")) {
-      return `${currentRule.sku}:full-set`;
-    }
-  }
-  if (sku === "S001") {
-    if (
-      !name ||
-      name.includes("full set") ||
-      name.includes("set ba lo") ||
-      (name.includes("set") && name.includes("tennis"))
-    )
-      return "S001:full-set";
-    if (name.includes("chan vay") || name === "vay") return "S001:chan-vay";
-    if (name.includes("ba lo") || name.includes("ao")) return "S001:ao";
-  }
-  if (sku === "S002") {
-    if (!name || name.includes("full set") || name.includes("set yoga")) return "S002:full-set";
-    if (name.includes("bra")) return "S002:bra";
-    if (name.includes("quan")) return "S002:quan";
-    if (name.includes("ao")) return "S002:ao";
-  }
-  if (sku === "S003") {
-    if (!name || name.includes("full set") || (name.includes("set") && !name.includes("ao") && !name.includes("quan")))
-      return "S003:full-set";
-    if (name.includes("quan")) return "S003:quan";
-    if (name.includes("ao")) return "S003:ao";
-  }
-  return `${sku}:${name}`;
-}
-
 function lookupProductAndPrice(
   sku: string,
   productName: string,
@@ -766,9 +691,9 @@ function lookupProductAndPrice(
 
   // 1. Exact identity match (SKU + exact normalized product name)
   if (productName) {
-    const targetIdKey = parserIdentityKey(upperSku, productName);
+    const targetIdKey = catalogIdentityKey(upperSku, productName);
     const exactMatch = sameSkuRows.find(
-      (c) => parserIdentityKey(c.sku, c.name) === targetIdKey,
+      (c) => catalogIdentityKey(c.sku, c.name) === targetIdKey,
     );
     if (exactMatch) {
       return {
@@ -780,14 +705,14 @@ function lookupProductAndPrice(
     }
 
     // 2. Semantic price key match (e.g. "Áo" -> "Áo S003" or "Áo ba lỗ" via comboRules)
-    const targetPriceKey = parserProductPriceKey(
+    const targetPriceKey = productPriceKey(
       upperSku,
       productName,
       context.comboRules,
     );
     const keyMatches = sameSkuRows.filter(
       (c) =>
-        parserProductPriceKey(c.sku, c.name, context.comboRules) ===
+        productPriceKey(c.sku, c.name, context.comboRules) ===
         targetPriceKey,
     );
     if (keyMatches.length === 1) {
@@ -962,7 +887,7 @@ function detectProductInSegment(
       } else if (catForSku.length > 1) {
         const fullSetRows = catForSku.filter(
           (c) =>
-            parserProductPriceKey(c.sku, c.name, rules) ===
+            productPriceKey(c.sku, c.name, rules) ===
             `${resolvedSku}:full-set`,
         );
         const preferred =

@@ -1,37 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import ts from "typescript";
+import { DEFAULT_COMBO_RULES, productPriceKey } from "../lib/combo-rules.ts";
+import { loadStoreRoute } from "./helpers/store-route.mjs";
 
-const source = await readFile(new URL("../app/api/store/route.ts", import.meta.url), "utf8");
-
-// Slice the exact code from route.ts
-const rulesStart = source.indexOf("const DEFAULT_COMBO_RULES: ComboRule[] = [");
-const rulesEnd = source.indexOf("type StoreSettings", rulesStart);
-const blockStart = source.indexOf("function catalogIdentityKey(");
-const blockEnd = source.indexOf("function setManualOrderStock(");
-const block =
-  "const text = (v) => String(v ?? '').trim();\n" +
-  source.slice(rulesStart, rulesEnd) +
-  "\n" +
-  source.slice(blockStart, blockEnd);
-
-const transpiled = ts.transpileModule(block, {
-  compilerOptions: { target: ts.ScriptTarget.ES2022 },
-}).outputText;
-
-const scope = {};
-new Function("scope", `${transpiled}
-  scope.DEFAULT_COMBO_RULES = DEFAULT_COMBO_RULES;
-  scope.catalogIdentityKey = catalogIdentityKey;
-  scope.productPriceKey = productPriceKey;
-  scope.displaySize = displaySize;
-  scope.inventorySizeKey = inventorySizeKey;
-  scope.catalogPrice = catalogPrice;
-  scope.adjustInventoryForOrder = adjustInventoryForOrder;
-`)(scope);
-
-const { DEFAULT_COMBO_RULES, productPriceKey, adjustInventoryForOrder } = scope;
+const { adjustInventoryForOrder } = await loadStoreRoute();
 
 const mockInitialState = () => ({
   inventoryRows: [

@@ -39,6 +39,21 @@ import {
 } from "@/components/staff-settings-dialog";
 import { TelegramSettingsDialog } from "@/components/telegram-settings-dialog";
 import { type TelegramSettings } from "@/lib/telegram";
+import {
+  DEFAULT_COMBO_RULES,
+  catalogIdentityKey,
+  productPriceKey,
+  type ComboComponent,
+  type ComboRule,
+} from "@/lib/combo-rules";
+import { vietnamDateKey, vietnamDateTime, vietnamMonthKey } from "@/lib/dates";
+import {
+  calculateShopeeNetOrderValue,
+  canceledShopeeStatus,
+  groupShopeeRows,
+  inactiveShopeeStatus,
+  returnedShopeeStatus,
+} from "@/lib/shopee";
 import { parseOrderMessage, type ParsedOrderDraft } from "@/lib/order-message-parser";
 import { Button } from "@/components/ui/button";
 import {
@@ -294,52 +309,6 @@ type DashboardSettings = {
   cityChart: "area" | "bar" | "line";
   stockChart: "table" | "bar" | "pie";
 };
-type ComboComponent = {
-  name: string;
-  key: string;
-  deductInFullSet: boolean;
-  keywords?: string[];
-};
-
-type ComboRule = {
-  id?: number | string;
-  sku: string;
-  name: string;
-  fullSetLabel: string;
-  components: ComboComponent[];
-};
-
-const DEFAULT_COMBO_RULES: ComboRule[] = [
-  {
-    sku: "S001",
-    name: "SET ba lỗ - chân váy",
-    fullSetLabel: "Set ba lỗ chân váy",
-    components: [
-      { name: "Ba lỗ", key: "ao", deductInFullSet: true, keywords: ["ba lo", "ao"] },
-      { name: "Chân váy", key: "chan-vay", deductInFullSet: true, keywords: ["chan vay", "vay"] },
-    ],
-  },
-  {
-    sku: "S002",
-    name: "SET yoga (Áo · Quần · Bra)",
-    fullSetLabel: "Full set",
-    components: [
-      { name: "Áo", key: "ao", deductInFullSet: true, keywords: ["ao"] },
-      { name: "Quần", key: "quan", deductInFullSet: true, keywords: ["quan"] },
-      { name: "Bra", key: "bra", deductInFullSet: false, keywords: ["bra"] },
-    ],
-  },
-  {
-    sku: "S003",
-    name: "SET (Áo · Quần)",
-    fullSetLabel: "Full set",
-    components: [
-      { name: "Áo", key: "ao", deductInFullSet: true, keywords: ["ao"] },
-      { name: "Quần", key: "quan", deductInFullSet: true, keywords: ["quan"] },
-    ],
-  },
-];
-
 type StoreSettings = {
   orderChannels: NamedOption[];
   shippingProviders: NamedOption[];
@@ -423,130 +392,36 @@ const readXlsxFile = readXlsxFileRaw as unknown as (
   file: File,
 ) => Promise<WorkbookSheet[] | WorkbookCell[][]>;
 
-function shopeeNetOrderValue(rows: ShopeeRow[]) {
-  if (rows.some((row) => isInactiveShopeeStatus(row.orderStatus))) return 0;
-  const max = (key: keyof ShopeeRow) =>
-    Math.max(0, ...rows.map((row) => Number(row[key]) || 0));
-  const sum = (key: keyof ShopeeRow) =>
-    rows.reduce((total, row) => total + (Number(row[key]) || 0), 0);
-  const reportedOrderValue = max("orderValue");
-  const productValue =
-    sum("buyerProductPayment") ||
-    rows.reduce(
-      (total, row) => total + row.promotionalPrice * row.quantity,
-      0,
-    );
-  const sellerProductDiscount = Math.max(
-    max("totalSellerDiscount"),
-    sum("sellerDiscount"),
-  );
-  const sellerOrderDiscount =
-    max("shopVoucher") +
-    max("shopComboDiscount") +
-    max("sellerCoinCashback") +
-    max("sellerTradeInBonus");
-  const platformFundedDiscount =
-    sum("shopeeDiscount") +
-    max("shopeeVoucher") +
-    max("shopeeCoins") +
-    max("shopeeComboDiscount") +
-    max("cardDiscount") +
-    max("tradeInBonus");
-  const sellerRevenue = reportedOrderValue
-    ? reportedOrderValue + platformFundedDiscount
-    : Math.max(
-        0,
-        productValue - sellerProductDiscount - sellerOrderDiscount,
-      );
-  const shippingCost = Math.max(
-    0,
-    max("expectedShippingFee") +
-      max("returnShippingFee") -
-      max("buyerShippingFee") -
-      max("shopeeShippingSubsidy"),
-  );
-  const platformCost =
-    max("fixedFee") + max("serviceFee") + max("transactionFee");
-  return Math.max(0, sellerRevenue - shippingCost - platformCost);
-}
-
 function shopeeOrderSummaries(rows: ShopeeRow[]) {
-  const groups = new Map<
-    string,
-    {
-      code: string;
-      date: string;
-      revenue: number;
-      received: number;
-      fees: number;
-      quantity: number;
-      canceled: boolean;
-    }
-  >();
-  for (const row of rows) {
-    const key = row.orderCode || row.trackingCode || `${row.orderDate}|${row.buyer}`;
-    const current = groups.get(key) || {
-      code: key,
-      date: row.orderDate,
-      revenue: 0,
-      received: 0,
-      fees: 0,
-      quantity: 0,
-      canceled: false,
-    };
-    const orderRows = rows.filter(
-      (item) =>
-        (item.orderCode || item.trackingCode || `${item.orderDate}|${item.buyer}`) ===
-        key,
-    );
-    current.revenue =
-      Math.max(0, ...orderRows.map((item) => item.netOrderValue || 0)) ||
-      shopeeNetOrderValue(orderRows);
-    current.received = Math.max(
-      current.received,
-      row.buyerTotalPaid || row.orderValue,
-    );
-    current.fees = Math.max(
-      current.fees,
-      row.fixedFee +
-        row.serviceFee +
-        row.transactionFee +
-        row.expectedShippingFee +
-        row.returnShippingFee,
-    );
-    current.quantity += row.quantity || 0;
-    current.canceled ||= isInactiveShopeeStatus(row.orderStatus);
-    groups.set(key, current);
-  }
-  return [...groups.values()].filter((item) => !item.canceled);
+  return [...groupShopeeRows(rows)]
+    .filter(
+      ([, items]) => !items.some((row) => inactiveShopeeStatus(row.orderStatus)),
+    )
+    .map(([code, items]) => ({
+      code,
+      date: items[0].orderDate,
+      revenue:
+        Math.max(0, ...items.map((row) => row.netOrderValue || 0)) ||
+        calculateShopeeNetOrderValue(items),
+      received: Math.max(
+        0,
+        ...items.map((row) => row.buyerTotalPaid || row.orderValue),
+      ),
+      fees: Math.max(
+        0,
+        ...items.map(
+          (row) =>
+            row.fixedFee +
+            row.serviceFee +
+            row.transactionFee +
+            row.expectedShippingFee +
+            row.returnShippingFee,
+        ),
+      ),
+      quantity: items.reduce((sum, row) => sum + (row.quantity || 0), 0),
+    }));
 }
 
-const isCanceledShopeeStatus = (status: string) =>
-  status.toLocaleLowerCase("vi").includes("hủy");
-const isReturnedShopeeStatus = (status: string) =>
-  ["đã hoàn", "hoàn hàng", "trả hàng"].some((prefix) =>
-    status.toLocaleLowerCase("vi").trim().startsWith(prefix),
-  );
-const isInactiveShopeeStatus = (status: string) =>
-  isCanceledShopeeStatus(status) || isReturnedShopeeStatus(status);
-
-function shopeeMonthMetrics(rows: ShopeeRow[], month: string) {
-  return shopeeOrderSummaries(rows)
-    .filter((item) => item.date.startsWith(month))
-    .reduce(
-      (result, item) => ({
-        revenue: result.revenue + item.revenue,
-        received: result.received + item.received,
-        fees: result.fees + item.fees,
-      }),
-      { revenue: 0, received: 0, fees: 0 },
-    );
-}
-
-const currentMonthKey = () => {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-};
 const monthLabel = (month: string) =>
   `Tháng ${Number(month.slice(5, 7))}/${month.slice(0, 4)}`;
 const isPaidOrder = (status: string) =>
@@ -576,92 +451,6 @@ const cashBookAmount = (cash: Cash, orders: Order[]) => {
   }
   return cash.amount;
 };
-function catalogIdentityKey(skuValue: unknown, nameValue: unknown) {
-  const sku = String(skuValue ?? "")
-    .trim()
-    .toUpperCase();
-  const name = String(nameValue ?? "")
-    .trim()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/đ/g, "d")
-    .toLocaleLowerCase("vi")
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-  return `${sku}:${name}`;
-}
-
-function productPriceKey(
-  skuValue: unknown,
-  nameValue: unknown,
-  comboRules?: ComboRule[],
-) {
-  const [sku, name] = catalogIdentityKey(skuValue, nameValue).split(":");
-  const rules = comboRules && comboRules.length > 0 ? comboRules : DEFAULT_COMBO_RULES;
-  const currentRule = rules.find(
-    (r) => r.sku.trim().toUpperCase() === String(skuValue ?? "").trim().toUpperCase(),
-  );
-  if (currentRule) {
-    const isFullSet =
-      !name ||
-      name.includes("full set") ||
-      (name.includes("set") &&
-        !currentRule.components.some((c) => {
-          const compNorm = c.name
-            .toLocaleLowerCase("vi")
-            .replace(/[^a-z0-9]+/g, " ")
-            .trim();
-          return compNorm && name.includes(compNorm);
-        }));
-    if (isFullSet) {
-      return `${currentRule.sku}:full-set`;
-    }
-    for (const comp of currentRule.components) {
-      const compNorm = comp.name
-        .toLocaleLowerCase("vi")
-        .replace(/[^a-z0-9]+/g, " ")
-        .trim();
-      if (compNorm && name.includes(compNorm)) {
-        return `${currentRule.sku}:${comp.key}`;
-      }
-      if (comp.keywords) {
-        for (const kw of comp.keywords) {
-          const kwNorm = kw
-            .toLocaleLowerCase("vi")
-            .replace(/[^a-z0-9]+/g, " ")
-            .trim();
-          if (kwNorm && name.includes(kwNorm)) {
-            return `${currentRule.sku}:${comp.key}`;
-          }
-        }
-      }
-    }
-  }
-  if (sku === "S001") {
-    if (name.includes("full set") || name.includes("set ba lo"))
-      return "S001:full-set";
-    if (name.includes("chan vay") || name === "vay") return "S001:chan-vay";
-    if (name.includes("ba lo") || name.includes("ao")) return "S001:ao";
-  }
-  if (sku === "S002") {
-    if (!name || name.includes("full set") || name.includes("set yoga"))
-      return "S002:full-set";
-    if (name.includes("quan")) return "S002:quan";
-    if (name.includes("bra")) return "S002:bra";
-    if (name.includes("ao")) return "S002:ao";
-  }
-  if (sku === "S003") {
-    if (
-      !name ||
-      name.includes("full set") ||
-      (name.includes("set") && !name.includes("ao") && !name.includes("quan"))
-    )
-      return "S003:full-set";
-    if (name.includes("quan")) return "S003:quan";
-    if (name.includes("ao")) return "S003:ao";
-  }
-  return `${sku}:${name}`;
-}
 function shiftMonth(month: string, amount: number) {
   const date = new Date(
     Number(month.slice(0, 4)),
@@ -702,14 +491,14 @@ function filterDataByMonth(data: StoreData, month: string): StoreData {
 }
 
 export default function KeToan() {
-  const currentMonth = currentMonthKey();
+  const currentMonth = vietnamMonthKey();
   const [data, setData] = useState<StoreData>(emptyData);
   const [loading, setLoading] = useState(true);
   const [menu, setMenu] = useState(false);
   const [tab, setTab] = useState<Tab>("overview");
   const [selectedMonth, setSelectedMonth] = useState(currentMonth);
   const [dashboardPeriod, setDashboardPeriod] = useState<"month" | "week">("month");
-  const [weekAnchor, setWeekAnchor] = useState(new Date().toISOString().slice(0, 10));
+  const [weekAnchor, setWeekAnchor] = useState(vietnamDateKey());
   const [periodUnlocked, setPeriodUnlocked] = useState(true);
   const [checkingPeriod, setCheckingPeriod] = useState(false);
   const [unlockOpen, setUnlockOpen] = useState(false);
@@ -2235,7 +2024,7 @@ function ImportMonthlyWorkbook({
         !window.confirm(
           sheet === "shopee"
             ? `Nhập ${rows.length} dòng vào ${monthLabel(month)}? Đơn trùng mã sẽ được cập nhật, các đơn khác giữ nguyên. File phải chứa đủ các sản phẩm của từng đơn.`
-            : `Thay dữ liệu ${sheet.toUpperCase()} của ${monthLabel(month)} bằng ${rows.length} dòng trong file này?`,
+            : `Thay dữ liệu ${sheet.toUpperCase()} của ${monthLabel(month)} bằng ${rows.length} dòng trong file này? Vận đơn tạo từ đơn tự nhập và của hãng khác được giữ nguyên.`,
         )
       )
         return;
@@ -2285,7 +2074,7 @@ function WorkbookView({
 }) {
   const orderDate =
     selectedMonth === currentMonth
-      ? new Date().toISOString().slice(0, 16)
+      ? vietnamDateTime()
       : `${selectedMonth}-01T09:00`;
   const channels = data.settings.orderChannels;
   return (
@@ -2402,11 +2191,7 @@ function ShopeeOrderChannel({ rows, post, month, orderDate }: { rows: ShopeeRow[
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const groups = new Map<string, ShopeeRow[]>();
-  for (const row of rows) {
-    const key = row.orderCode || row.trackingCode || `${row.orderDate}|${row.buyer}`;
-    groups.set(key, [...(groups.get(key) || []), row]);
-  }
+  const groups = groupShopeeRows(rows);
   const visible = [...groups.entries()]
     .filter(([key, items]) => `${key} ${items.map((row) => `${row.buyer} ${row.sku} ${row.productName} ${row.trackingCode}`).join(" ")}`.toLocaleLowerCase("vi").includes(search.toLocaleLowerCase("vi")))
     .sort(([, a], [, b]) => b[0].orderDate.slice(0, 10).localeCompare(a[0].orderDate.slice(0, 10)) || Math.max(...b.map(row => row.id)) - Math.max(...a.map(row => row.id)));
@@ -2422,10 +2207,10 @@ function ShopeeOrderChannel({ rows, post, month, orderDate }: { rows: ShopeeRow[
         const first = items[0];
         const summary = shopeeOrderSummaries(items)[0];
         const canceled = items.some((row) =>
-          isCanceledShopeeStatus(row.orderStatus),
+          canceledShopeeStatus(row.orderStatus),
         );
         const returned = items.some((row) =>
-          isReturnedShopeeStatus(row.orderStatus),
+          returnedShopeeStatus(row.orderStatus),
         );
         const inactive = canceled || returned;
         const normalizedSize = (value: string) => {
@@ -2452,7 +2237,7 @@ function ShopeeOrderChannel({ rows, post, month, orderDate }: { rows: ShopeeRow[
           <TableCell className="min-w-40">{items.map((row) => <p key={row.id} className={row.stockIssue ? "py-1 font-bold text-amber-800" : "py-1"}>{[row.color, row.size].filter(Boolean).join(" · ") || "Thiếu màu / size"} × {row.quantity}</p>)}</TableCell>
           <TableCell>{items.reduce((sum, row) => sum + row.quantity, 0)}</TableCell>
           <TableCell><p className="font-mono text-xs">{first.trackingCode || "—"}</p><p className={inactive ? "mt-1 w-fit rounded-full bg-red-600 px-2.5 py-1 text-xs font-bold text-white" : undefined}>{first.orderStatus}</p></TableCell>
-          <TableCell>{first.paymentMethod || "—"}</TableCell><TableCell className={`font-black ${inactive ? "text-red-700" : ""}`}><p>{money.format(inactive ? 0 : summary?.revenue ?? shopeeNetOrderValue(items))}</p><p className="mt-1 text-[11px] font-medium text-slate-500">{returned ? "Đơn đã hoàn · không tính doanh thu" : canceled ? "Đơn đã hủy · không tính" : "Doanh thu Shop − phí vận chuyển − phí sàn"}</p></TableCell>
+          <TableCell>{first.paymentMethod || "—"}</TableCell><TableCell className={`font-black ${inactive ? "text-red-700" : ""}`}><p>{money.format(inactive ? 0 : summary?.revenue ?? calculateShopeeNetOrderValue(items))}</p><p className="mt-1 text-[11px] font-medium text-slate-500">{returned ? "Đơn đã hoàn · không tính doanh thu" : canceled ? "Đơn đã hủy · không tính" : "Doanh thu Shop − phí vận chuyển − phí sàn"}</p></TableCell>
           <TableCell onClick={(event) => event.stopPropagation()}><div className="flex gap-2">
             <Dialog><DialogTrigger asChild><Button variant="outline">Xem / Sửa</Button></DialogTrigger><DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>Đơn Shopee · {first.orderCode || first.trackingCode || key}</DialogTitle><DialogDescription>Chỉnh từng sản phẩm và các khoản phí trong đơn.</DialogDescription></DialogHeader>
               {items.map((row) => <div key={row.id} className="flex items-center justify-between gap-3 rounded-xl border p-4"><div><b>{row.productName}</b><p>{row.sku} · {row.color} · {row.size} × {row.quantity}</p></div><ShopeeRowDialog row={row} defaults={{}} post={post} /></div>)}
@@ -2476,9 +2261,9 @@ function ShopeeOrderChannel({ rows, post, month, orderDate }: { rows: ShopeeRow[
 function ShopeeOrderDetailDialog({ items, open, onOpenChange }: { items: ShopeeRow[]; open: boolean; onOpenChange: (open: boolean) => void }) {
   if (!items.length) return null;
   const first = items[0];
-  const canceled = items.some((row) => isCanceledShopeeStatus(row.orderStatus));
-  const returned = items.some((row) => isReturnedShopeeStatus(row.orderStatus));
-  const total = canceled || returned ? 0 : shopeeOrderSummaries(items)[0]?.revenue ?? shopeeNetOrderValue(items);
+  const canceled = items.some((row) => canceledShopeeStatus(row.orderStatus));
+  const returned = items.some((row) => returnedShopeeStatus(row.orderStatus));
+  const total = canceled || returned ? 0 : shopeeOrderSummaries(items)[0]?.revenue ?? calculateShopeeNetOrderValue(items);
   return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle className="text-2xl">{first.orderCode || first.trackingCode || "Đơn Shopee"}</DialogTitle><DialogDescription>Shopee · {dateText(first.orderDate)} · {first.buyer || "Khách hàng"}</DialogDescription></DialogHeader><div className="grid gap-3 rounded-2xl bg-[#f8fcff] p-4 text-sm sm:grid-cols-[150px_1fr]"><span className="text-[#64748b]">Sản phẩm</span><div className="space-y-2">{items.map((item) => <p key={item.id}><b>{item.sku ? `${item.sku} · ` : ""}{item.productName}</b><br /><span className="text-[#64748b]">{item.color || "Thiếu màu"} · {item.size || "Thiếu size"} × {item.quantity}</span>{item.stockIssue && <span className="block font-bold text-amber-700">⚠ {item.stockIssue}</span>}</p>)}</div><span className="text-[#64748b]">Vận chuyển</span><b>{first.trackingCode || "—"}</b><span className="text-[#64748b]">Thanh toán</span><b>{first.paymentMethod || "—"}</b><span className="text-[#64748b]">Trạng thái</span><b>{returned ? "Đã hoàn" : canceled ? "Đã hủy" : first.orderStatus || "—"}</b></div><div className="flex items-center justify-between border-t pt-4 text-xl font-black"><span>Thành tiền</span><span>{money.format(total)}</span></div></DialogContent></Dialog>;
 }
 
@@ -3028,7 +2813,7 @@ function CreateOrderDialog({
     : [];
   const defaultDate =
     order?.orderDate.slice(0, 10) ||
-    (selectedMonth === currentMonthKey()
+    (selectedMonth === vietnamMonthKey()
       ? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh" }).format(new Date())
       : `${selectedMonth}-01`);
   const [open, setOpen] = useState(false);
@@ -3090,8 +2875,8 @@ function CreateOrderDialog({
           price:
             data.catalogRows.find(
               (item) =>
-                productPriceKey(item.sku, item.name) ===
-                productPriceKey(row.sku, row.itemType),
+                productPriceKey(item.sku, item.name, data.settings?.comboRules) ===
+                productPriceKey(row.sku, row.itemType, data.settings?.comboRules),
             )?.price ??
             data.products.find((product) => product.sku === row.sku)
               ?.salePrice ??
@@ -4252,13 +4037,6 @@ function inventorySizes(row: InventoryRow) {
 function stockStatus(stock: number, threshold = 5) {
   return stock === 0 ? "Hết hàng" : stock <= threshold ? "Sắp hết" : "Còn hàng";
 }
-function stockTone(stock: number) {
-  if (stock === 0) return "bg-[#fee2e2] hover:bg-[#fecaca]";
-  if (stock < 3) return "bg-[#ffedd5] hover:bg-[#fed7aa]";
-  if (stock <= 5) return "";
-  if (stock <= 10) return "bg-[#fef3c7] hover:bg-[#fde68a]";
-  return "bg-[#dcfce7] hover:bg-[#bbf7d0]";
-}
 
 function InventoryTable({
   rows,
@@ -4863,7 +4641,7 @@ function ProductsView({
     : [];
   const defaultDate =
     selectedMonth === currentMonth
-      ? new Date().toISOString().slice(0, 10)
+      ? vietnamDateKey()
       : monthRows.reduce(
           (latest, row) =>
             row.snapshotDate > latest ? row.snapshotDate : latest,
@@ -5033,11 +4811,11 @@ function StockEventView({
   selectedMonth: string;
 }) {
   const defaultDate =
-    selectedMonth === currentMonthKey()
-      ? new Date().toISOString().slice(0, 10)
+    selectedMonth === vietnamMonthKey()
+      ? vietnamDateKey()
       : `${selectedMonth}-01`;
   const maxDate =
-    selectedMonth === currentMonthKey() ? defaultDate : `${selectedMonth}-31`;
+    selectedMonth === vietnamMonthKey() ? defaultDate : `${selectedMonth}-31`;
   const skuOptions = [
     ...new Set(
       [
@@ -5158,7 +4936,7 @@ function StockEventView({
       .filter(
         (rows) =>
           rows.length > 0 &&
-          !rows.some((row) => isInactiveShopeeStatus(row.orderStatus)),
+          !rows.some((row) => inactiveShopeeStatus(row.orderStatus)),
       )
       .map((rows) => {
         const row = rows[0];
@@ -6278,8 +6056,8 @@ function CashDialog({
   const [open, setOpen] = useState(false);
   const [type, setType] = useState<CashFlowType>("Chi");
   const defaultDate =
-    selectedMonth === currentMonthKey()
-      ? new Date().toISOString().slice(0, 10)
+    selectedMonth === vietnamMonthKey()
+      ? vietnamDateKey()
       : `${selectedMonth}-01`;
   return (
     <Dialog open={open} onOpenChange={setOpen}>

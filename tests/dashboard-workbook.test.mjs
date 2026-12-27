@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { catalogIdentityKey } from "../lib/combo-rules.ts";
 
 test("keeps the public dashboard response separate after an accounting login", async () => {
   const route = await readFile(
@@ -287,7 +288,7 @@ test("captures complete manual orders and keeps inventory totals authoritative",
   assert.match(storeRoute, /action === "deleteManualOrder"/);
   assert.match(storeRoute, /skippedLegacyQuantity/);
   assert.match(storeRoute, /sản phẩm cũ thiếu màu\/size/);
-  assert.match(storeRoute, /const snapshotDate = state\.inventoryRows\.reduce/);
+  assert.match(storeRoute, /const snapshotDate = latestSnapshotDate\(state\.inventoryRows\)/);
   assert.match(
     storeRoute,
     /inventory\.total\s*=\s*inventory\.sizeS\s*\+\s*inventory\.sizeM\s*\+\s*inventory\.sizeL\s*\+\s*inventory\.freeSize\s*\+\s*inventory\.oversize/,
@@ -364,20 +365,6 @@ test("uses catalog prices by SKU and product type and refreshes linked orders", 
     storeRoute,
     /reconciliation\.expectedAmount = order\.totalAmount/,
   );
-  const inventoryAdjustment = storeRoute.slice(
-    storeRoute.indexOf("function adjustInventoryForOrder"),
-    storeRoute.indexOf("function adjustInventoryForShopeeRow"),
-  );
-  assert.match(inventoryAdjustment, /requestedKey === "S001:full-set"/);
-  assert.match(storeRoute, /"S001:ao", "S001:chan-vay"/);
-  assert.match(inventoryAdjustment, /requestedKey === "S002:full-set"/);
-  assert.match(storeRoute, /"S002:ao", "S002:quan"/);
-  assert.match(inventoryAdjustment, /requestedKey/);
-  assert.match(
-    inventoryAdjustment,
-    /productPriceKey\(input\.sku, input\.productName\)/,
-  );
-  assert.match(storeRoute, /return "S002:bra"/);
   assert.match(accounting, /selectedPriceKey === "S001:full-set"/);
   assert.match(accounting, /selectedPriceKey === "S002:full-set"/);
   assert.match(accounting, /!row\.itemType\.trim\(\)/);
@@ -389,18 +376,11 @@ test("uses catalog prices by SKU and product type and refreshes linked orders", 
   assert.match(storeRoute, /Hãy chọn đúng tên sản phẩm/);
   assert.match(storeRoute, /catalogIdentityKey\(item.sku, item.productName\) !== updatedKey/);
   assert.match(accounting, /\[catalogIdentityKey\(choice.sku, choice.name\), choice\]/);
-  const identitySource = storeRoute.slice(
-    storeRoute.indexOf("function catalogIdentityKey("),
-    storeRoute.indexOf("function productPriceKey("),
-  ).replaceAll(": unknown", "");
-  const identity = new Function("text", `${identitySource}; return catalogIdentityKey;`)(
-    (value) => String(value ?? "").trim(),
-  );
   assert.notEqual(
-    identity("S001", "SET ba lỗ - chân váy"),
-    identity("S001", "SET ba lỗ - chân váy (áo không mút)"),
+    catalogIdentityKey("S001", "SET ba lỗ - chân váy"),
+    catalogIdentityKey("S001", "SET ba lỗ - chân váy (áo không mút)"),
   );
-  assert.notEqual(identity("S001", "Áo"), identity("S001", "Chân váy"));
+  assert.notEqual(catalogIdentityKey("S001", "Áo"), catalogIdentityKey("S001", "Chân váy"));
 });
 
 test("opens overview lists for monthly orders, low stock, and out of stock", async () => {

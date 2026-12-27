@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useDashboardUpdates } from "@/lib/use-dashboard-updates";
+import { vietnamDateKey } from "@/lib/dates";
 import { CalendarDays, ChevronLeft, ChevronRight, CircleDollarSign, PackageSearch, ShoppingBag } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -27,7 +28,7 @@ export default function Dashboard() {
   const liveRevision = useDashboardUpdates();
   const [month, setMonth] = useState(() => { const now = new Date(); return new Date(now.getFullYear(), now.getMonth(), 1); });
   const [periodMode, setPeriodMode] = useState<"month" | "week">("month");
-  const [weekAnchor, setWeekAnchor] = useState(() => new Date().toISOString().slice(0, 10));
+  const [weekAnchor, setWeekAnchor] = useState(() => vietnamDateKey());
   const [preferenceLoaded, setPreferenceLoaded] = useState(false);
   const [data, setData] = useState<DashboardData>(emptyData);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
@@ -42,7 +43,7 @@ export default function Dashboard() {
   const dayCount = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
   const cells = [...Array(firstOffset).fill(null), ...Array.from({ length: dayCount }, (_, index) => index + 1)]; while (cells.length % 7) cells.push(null);
   const selected = selectedDate ? byDate[selectedDate] : undefined;
-  const todayKey = new Date().toISOString().slice(0, 10);
+  const todayKey = vietnamDateKey();
   const dateKeys = periodMode === "week" && data.period.start
     ? Array.from({ length: 7 }, (_, index) => { const date = new Date(`${data.period.start}T12:00:00Z`); date.setUTCDate(date.getUTCDate() + index); return date.toISOString().slice(0, 10); })
     : Array.from({ length: dayCount }, (_, index) => `${monthKey}-${String(index + 1).padStart(2, "0")}`);
@@ -229,7 +230,4 @@ function calendarRevenueTone(value: number) { if (value <= 0) return "bg-[#f8fbf
 function Flow({ label, value, strong = false }: { label: string; value: number; strong?: boolean }) { return <div className={`flex items-center justify-between gap-4 ${strong ? "text-base font-black" : ""}`}><dt>{label}</dt><dd className={value < 0 ? "font-bold text-[#b44b08]" : "font-bold text-[#0369a1]"}>{value < 0 ? "−" : ""}{money.format(Math.abs(value))}</dd></div>; }
 function ExpenseColumn({ title, total, empty, children }: { title: string; total: number; empty: string; children: React.ReactNode }) { const hasRows = Array.isArray(children) ? children.length > 0 : Boolean(children); return <section className="min-w-0 overflow-hidden rounded-2xl border border-[#d8eef9]"><div className="flex items-center justify-between gap-2 bg-[#f0f9ff] p-4"><h3 className="font-extrabold">{title}</h3><b className="text-sm">{money.format(total)}</b></div><div className="overflow-x-auto"><Table><TableHeader><TableRow><TableHead>Ngày</TableHead><TableHead>Nhóm</TableHead><TableHead className="text-right">Số tiền chi</TableHead></TableRow></TableHeader><TableBody>{hasRows ? children : <TableRow><TableCell colSpan={3} className="py-8 text-center text-sm text-slate-500">{empty}</TableCell></TableRow>}</TableBody></Table></div></section>; }
 function dateLabel(value: string) { const [year, month, day] = value.slice(0, 10).split("-"); return year && month && day ? `${day}/${month}/${year}` : value; }
-function Tag({ children, warning = false }: { children: string; warning?: boolean }) { return <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${warning ? "bg-[#fff1e8] text-[#b44b08]" : "bg-[#e0f2fe] text-[#0369a1]"}`}>{children}</span>; }
-function dayTone(orderCount: number) { if (orderCount === 1) return "bg-[#fee2e2] hover:bg-[#fecaca]"; if (orderCount === 2) return "bg-[#fef3c7] hover:bg-[#fde68a]"; if (orderCount >= 4) return "bg-[#dcfce7] hover:bg-[#bbf7d0]"; return "bg-white hover:bg-[#f0f9ff]"; }
-function inventoryTone(stock: number) { if (stock === 0) return "bg-[#fee2e2] hover:bg-[#fecaca]"; if (stock < 3) return "bg-[#ffedd5] hover:bg-[#fed7aa]"; if (stock <= 5) return ""; if (stock <= 10) return "bg-[#fef3c7] hover:bg-[#fde68a]"; return "bg-[#dcfce7] hover:bg-[#bbf7d0]"; }
 

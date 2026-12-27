@@ -1,25 +1,43 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import {
   buildStaffAccessRecord,
   isAdminSession,
   isPastMonth,
   isPastMonthUnlocked,
-  isStaffSession,
   type StaffAccessSettings,
 } from "@/lib/admin-auth";
 import { mutateJsonState, readJsonState } from "@/lib/d1-json-store";
 import { vietnamProvinceFromAddress } from "@/lib/vietnam-province";
-import { isCashFlowType } from "@/lib/cash-flow";
+import { cashFlowDirection, isCashFlowType } from "@/lib/cash-flow";
+import {
+  DEFAULT_COMBO_RULES,
+  catalogIdentityKey,
+  fullSetDefinition,
+  isDefaultComboSku,
+  nameSlug,
+  productPriceKey,
+  type ComboComponent,
+  type ComboRule,
+} from "@/lib/combo-rules";
+import { vietnamDateKey } from "@/lib/dates";
+import {
+  calculateShopeeNetOrderValue,
+  groupShopeeRows,
+  inactiveShopeeStatus,
+  returnedShopeeStatus,
+  shopeeOrderKey,
+} from "@/lib/shopee";
+import { safeEqual } from "@/lib/staff-password";
 import {
   DEFAULT_TELEGRAM_SETTINGS,
   answerTelegramCallback,
   editTelegramMessage,
+  escapeHtml,
   formatDailyReportMessage,
   formatLowStockMessage,
   formatNewOrderMessage,
   formatOrderDraftPreviewMessage,
   formatTestMessage,
-  getTelegramWebhookInfo,
   sendTelegramMessage,
   sendTelegramMessageWithButtons,
   setTelegramWebhook,
@@ -40,7 +58,6 @@ type Product = {
   stock: number;
   lowStockThreshold: number;
 };
-type ProductInput = Partial<Omit<Product, "id">>;
 type OrderItem = {
   productId: number;
   sku: string;
@@ -285,52 +302,6 @@ type DashboardSettings = {
   cityChart: "area" | "bar" | "line";
   stockChart: "table" | "bar" | "pie";
 };
-export type ComboComponent = {
-  name: string;
-  key: string;
-  deductInFullSet: boolean;
-  keywords?: string[];
-};
-
-export type ComboRule = {
-  id?: number | string;
-  sku: string;
-  name: string;
-  fullSetLabel: string;
-  components: ComboComponent[];
-};
-
-const DEFAULT_COMBO_RULES: ComboRule[] = [
-  {
-    sku: "S001",
-    name: "SET ba lỗ - chân váy",
-    fullSetLabel: "Set ba lỗ chân váy",
-    components: [
-      { name: "Ba lỗ", key: "ao", deductInFullSet: true, keywords: ["ba lo", "ao"] },
-      { name: "Chân váy", key: "chan-vay", deductInFullSet: true, keywords: ["chan vay", "vay"] },
-    ],
-  },
-  {
-    sku: "S002",
-    name: "SET yoga (Áo · Quần · Bra)",
-    fullSetLabel: "Full set",
-    components: [
-      { name: "Áo", key: "ao", deductInFullSet: true, keywords: ["ao"] },
-      { name: "Quần", key: "quan", deductInFullSet: true, keywords: ["quan"] },
-      { name: "Bra", key: "bra", deductInFullSet: false, keywords: ["bra"] },
-    ],
-  },
-  {
-    sku: "S003",
-    name: "SET (Áo · Quần)",
-    fullSetLabel: "Full set",
-    components: [
-      { name: "Áo", key: "ao", deductInFullSet: true, keywords: ["ao"] },
-      { name: "Quần", key: "quan", deductInFullSet: true, keywords: ["quan"] },
-    ],
-  },
-];
-
 type StoreSettings = {
   orderChannels: NamedOption[];
   shippingProviders: NamedOption[];
@@ -358,6 +329,21 @@ type StoreState = {
   nextId: number;
 };
 
+const DEFAULT_DASHBOARD: DashboardSettings = {
+  defaultPeriod: "month",
+  revenueChart: "line",
+  channelChart: "cards",
+  cityChart: "area",
+  stockChart: "table",
+};
+const DEFAULT_SHIPPING_PROVIDERS: NamedOption[] = [
+  { id: "spx", name: "SPX" },
+  { id: "ghn", name: "Giao hàng nhanh" },
+  { id: "viettel-post", name: "Viettel Post" },
+  { id: "other", name: "Khác" },
+];
+const AUTO_INCOME_NOTE = "Tự động từ đơn hàng";
+
 const jsonError = (error: string, status = 400) =>
   NextResponse.json({ error }, { status });
 const nowIso = () => new Date().toISOString();
@@ -383,19 +369,8 @@ function emptyState(): StoreState {
         { id: "shopee", name: "Shopee" },
         { id: "store", name: "Tại cửa hàng" },
       ],
-      shippingProviders: [
-        { id: "spx", name: "SPX" },
-        { id: "ghn", name: "Giao hàng nhanh" },
-        { id: "viettel-post", name: "Viettel Post" },
-        { id: "other", name: "Khác" },
-      ],
-      dashboard: {
-        defaultPeriod: "month",
-        revenueChart: "line",
-        channelChart: "cards",
-        cityChart: "area",
-        stockChart: "table",
-      },
+      shippingProviders: structuredClone(DEFAULT_SHIPPING_PROVIDERS),
+      dashboard: { ...DEFAULT_DASHBOARD },
       comboRules: structuredClone(DEFAULT_COMBO_RULES),
       telegram: structuredClone(DEFAULT_TELEGRAM_SETTINGS),
     },
@@ -405,21 +380,11 @@ function emptyState(): StoreState {
 
 const STATE_KEY = "limit-sportswear-data";
 
-function returnedShopeeStatus(status: string) {
-  const normalized = status.toLocaleLowerCase("vi").trim();
-  return (
-    normalized.startsWith("đã hoàn") ||
-    normalized.startsWith("hoàn hàng") ||
-    normalized.startsWith("trả hàng")
+const latestSnapshotDate = (rows: InventoryRow[]) =>
+  rows.reduce(
+    (latest, row) => (row.snapshotDate > latest ? row.snapshotDate : latest),
+    "",
   );
-}
-
-function inactiveShopeeStatus(status: string) {
-  return (
-    status.toLocaleLowerCase("vi").includes("hủy") ||
-    returnedShopeeStatus(status)
-  );
-}
 
 function normalizeState(state: StoreState) {
   state.monthlyPlatformFees ||= {};
@@ -432,23 +397,11 @@ function normalizeState(state: StoreState) {
   state.settings ||= {
     orderChannels: [],
     shippingProviders: [],
-    dashboard: {
-      defaultPeriod: "month",
-      revenueChart: "line",
-      channelChart: "cards",
-      cityChart: "area",
-      stockChart: "table",
-    },
+    dashboard: { ...DEFAULT_DASHBOARD },
   };
   state.settings.orderChannels ||= [];
   state.settings.shippingProviders ||= [];
-  state.settings.dashboard ||= {
-    defaultPeriod: "month",
-    revenueChart: "line",
-    channelChart: "cards",
-    cityChart: "area",
-    stockChart: "table",
-  };
+  state.settings.dashboard ||= { ...DEFAULT_DASHBOARD };
   if (!state.settings.orderChannels.some((option) => option.id === "shopee"))
     state.settings.orderChannels.unshift({ id: "shopee", name: "Shopee" });
   if (!state.settings.orderChannels.some((option) => option.id === "store"))
@@ -469,15 +422,9 @@ function normalizeState(state: StoreState) {
       });
       knownChannels.add(order.salesChannel.toLocaleLowerCase("vi"));
     }
-  const defaultProviders: NamedOption[] = [
-    { id: "spx", name: "SPX" },
-    { id: "ghn", name: "Giao hàng nhanh" },
-    { id: "viettel-post", name: "Viettel Post" },
-    { id: "other", name: "Khác" },
-  ];
-  for (const option of defaultProviders)
+  for (const option of DEFAULT_SHIPPING_PROVIDERS)
     if (!state.settings.shippingProviders.some((item) => item.id === option.id))
-      state.settings.shippingProviders.push(option);
+      state.settings.shippingProviders.push({ ...option });
   for (const row of state.inventoryRows) {
     row.freeSize ??= 0;
     row.oversize ??= 0;
@@ -585,34 +532,24 @@ function normalizeState(state: StoreState) {
       }
     }
   }
-  for (const catalog of state.catalogRows) {
-    if (!state.products.some((p) => p.sku === catalog.sku)) {
-      state.products.push({
-        id: state.nextId++,
-        sku: catalog.sku,
-        name: catalog.name,
-        color: "",
-        size: "",
-        salePrice: catalog.price,
-        stock: 0,
-        lowStockThreshold: 5,
-      });
-    }
-  }
-  for (const row of state.inventoryRows) {
-    if (row.sku && !state.products.some((p) => p.sku === row.sku)) {
-      state.products.push({
-        id: state.nextId++,
-        sku: row.sku,
-        name: row.itemType || row.sku,
-        color: "",
-        size: "",
-        salePrice: 0,
-        stock: 0,
-        lowStockThreshold: 5,
-      });
-    }
-  }
+  const productSkus = new Set(state.products.map((product) => product.sku));
+  const ensureProduct = (sku: string, name: string, salePrice: number) => {
+    if (productSkus.has(sku)) return;
+    productSkus.add(sku);
+    state.products.push({
+      id: state.nextId++,
+      sku,
+      name,
+      color: "",
+      size: "",
+      salePrice,
+      stock: 0,
+      lowStockThreshold: 5,
+    });
+  };
+  for (const row of state.catalogRows) ensureProduct(row.sku, row.name, row.price);
+  for (const row of state.inventoryRows)
+    if (row.sku) ensureProduct(row.sku, row.itemType || row.sku, 0);
   for (const row of state.spxRows) {
     row.createDate ??= "";
     row.status ??= "";
@@ -630,6 +567,21 @@ function normalizeState(state: StoreState) {
     row.stockIssue ??= "";
   }
   refreshShopeeNetValues(state.shopeeRows);
+  const shipmentByOrder = new Map<string, SpxRow>();
+  for (const row of state.spxRows)
+    if (row.sourceOrderCode && !shipmentByOrder.has(row.sourceOrderCode))
+      shipmentByOrder.set(row.sourceOrderCode, row);
+  const reconciliationByOrder = new Map<number, Reconciliation>();
+  for (const row of state.reconciliations)
+    if (!reconciliationByOrder.has(row.orderId))
+      reconciliationByOrder.set(row.orderId, row);
+  const incomeByReference = new Map<string, Cash[]>();
+  for (const row of state.cash) {
+    if (row.type !== "Thu" || !row.reference) continue;
+    const rows = incomeByReference.get(row.reference);
+    if (rows) rows.push(row);
+    else incomeByReference.set(row.reference, [row]);
+  }
   for (const order of state.orders) {
     // Legacy manual orders always deducted stock when they were created.
     order.stockDeducted ??= true;
@@ -667,9 +619,7 @@ function normalizeState(state: StoreState) {
         lineTotal: order.subtotal,
       },
     ];
-    const shipment = state.spxRows.find(
-      (row) => row.sourceOrderCode === order.code,
-    );
+    const shipment = shipmentByOrder.get(order.code);
     if (shipment) {
       shipment.orderValue = order.totalAmount - order.shippingFee;
       if (order.paymentMethod === "COD")
@@ -677,77 +627,66 @@ function normalizeState(state: StoreState) {
       shipment.shippingFee = order.shippingFee;
       shipment.total = spxReceivable(shipment);
     }
-    const reconciliation = state.reconciliations.find(
-      (row) => row.orderId === order.id,
-    );
+    const reconciliation = reconciliationByOrder.get(order.id);
     if (reconciliation) {
       reconciliation.expectedAmount = order.totalAmount;
       if (isPaidOrder(order.paymentStatus))
         reconciliation.actualAmount = order.totalAmount;
     }
-    const automaticIncome = state.cash.find(
-      (row) =>
-        row.type === "Thu" &&
-        row.reference === order.code &&
-        row.note === "Tự động từ đơn hàng",
+    const incomeRows = incomeByReference.get(order.code) || [];
+    const automaticIncome = incomeRows.find(
+      (row) => row.note === AUTO_INCOME_NOTE,
     );
-    if (automaticIncome) {
+    if (automaticIncome)
       automaticIncome.amount = order.returned ? 0 : manualOrderRevenue(order);
-    }
-    if (!order.returned && (order.shippingFee || 0) > 0) {
-      for (const row of state.cash) {
-        if (
-          row.type === "Thu" &&
-          row.reference === order.code &&
-          row.amount === order.totalAmount
-        ) {
+    if (!order.returned && (order.shippingFee || 0) > 0)
+      for (const row of incomeRows)
+        if (row.amount === order.totalAmount)
           row.amount = Math.max(0, row.amount - order.shippingFee);
-        }
-      }
-    }
   }
   // Older versions deducted every manual order immediately. Reconcile legacy
   // waiting orders on load so "Chờ lấy hàng" follows the new stock rule too.
-  const waitingOrderIds = state.orders
-    .filter(
-      (order) =>
-        !order.returned &&
-        order.stockDeducted &&
-        !deliveryUsesStock(order.deliveryStatus),
+  for (const order of state.orders) {
+    if (
+      order.returned ||
+      !order.stockDeducted ||
+      deliveryUsesStock(order.deliveryStatus)
     )
-    .map((order) => order.id);
-  for (const orderId of waitingOrderIds) {
-    const draft = structuredClone(state);
-    const draftOrder = draft.orders.find((order) => order.id === orderId);
-    if (!draftOrder) continue;
+      continue;
+    // Restocking several items can fail halfway, so work on copies of only the
+    // tables it touches instead of cloning the whole store.
+    const draft: StoreState = {
+      ...state,
+      inventoryRows: state.inventoryRows.map((row) => ({ ...row })),
+      products: state.products.map((product) => ({ ...product })),
+    };
     try {
-      setManualOrderStock(draft, draftOrder, false);
-      Object.assign(state, draft);
+      setManualOrderStock(draft, { ...order }, false);
     } catch {
       // Preserve ambiguous legacy rows instead of guessing a stock variant.
+      continue;
     }
+    state.inventoryRows = draft.inventoryRows;
+    state.products = draft.products;
+    state.movements = draft.movements;
+    order.stockDeducted = false;
   }
   // Re-run rows saved by older Shopee matching logic. Complete SKU/color/size
   // rows that were previously marked "not found" can now match inventory
   // without using the marketplace product name.
-  const retryShopeeRowIds = state.shopeeRows
-    .filter(
-      (row) =>
-        !row.stockDeducted &&
-        Boolean(row.stockIssue) &&
-        Boolean(row.sku && row.color && inventorySizeKey(row.size)) &&
-        Number.isInteger(row.quantity) &&
-        row.quantity > 0 &&
-        !inactiveShopeeStatus(row.orderStatus),
+  // A failed match leaves inventory untouched, so no defensive copy is needed.
+  for (const row of state.shopeeRows)
+    if (
+      !row.stockDeducted &&
+      row.stockIssue &&
+      row.sku &&
+      row.color &&
+      inventorySizeKey(row.size) &&
+      Number.isInteger(row.quantity) &&
+      row.quantity > 0 &&
+      !inactiveShopeeStatus(row.orderStatus)
     )
-    .map((row) => row.id);
-  for (const rowId of retryShopeeRowIds) {
-    const draft = structuredClone(state);
-    const draftRow = draft.shopeeRows.find((row) => row.id === rowId);
-    if (!draftRow) continue;
-    adjustInventoryForShopeeRow(draft, draftRow, -1);
-    Object.assign(state, draft);
-  }
+      adjustInventoryForShopeeRow(state, row, -1);
 }
 
 async function readState() {
@@ -802,10 +741,6 @@ async function mutationMonth(action: string, body: Record<string, unknown>) {
   }
   if (
     [
-      "createProduct",
-      "deleteProduct",
-      "adjustStock",
-      "importProducts",
       "saveTaxDeclaration",
       "importMonthlyWorkbookRows",
     ].includes(action)
@@ -889,11 +824,9 @@ async function mutationMonth(action: string, body: Record<string, unknown>) {
   }
   if (
     [
-      "updateOrder",
       "exchangeOrderSize",
       "updateManualOrder",
       "deleteManualOrder",
-      "reconcile",
       "returnOrder",
       "deleteWorkbookRow",
     ].includes(action)
@@ -972,72 +905,8 @@ function shopeeRow(input: Record<string, unknown>, id: number): ShopeeRow {
   };
 }
 
-function shopeeOrderKey(row: ShopeeRow) {
-  return (
-    row.orderCode ||
-    row.trackingCode ||
-    `${row.orderDate}|${row.buyer}`
-  );
-}
-
-function calculateShopeeNetOrderValue(rows: ShopeeRow[]) {
-  if (rows.some((row) => inactiveShopeeStatus(row.orderStatus)))
-    return 0;
-  const max = (key: keyof ShopeeRow) =>
-    Math.max(0, ...rows.map((row) => Number(row[key]) || 0));
-  const sum = (key: keyof ShopeeRow) =>
-    rows.reduce((total, row) => total + (Number(row[key]) || 0), 0);
-  const reportedOrderValue = max("orderValue");
-  const productValue =
-    sum("buyerProductPayment") ||
-    rows.reduce(
-      (total, row) => total + row.promotionalPrice * row.quantity,
-      0,
-    );
-  const sellerProductDiscount = Math.max(
-    max("totalSellerDiscount"),
-    sum("sellerDiscount"),
-  );
-  const sellerOrderDiscount =
-    max("shopVoucher") +
-    max("shopComboDiscount") +
-    max("sellerCoinCashback") +
-    max("sellerTradeInBonus");
-  // "Tổng giá trị đơn hàng" is the amount after both Shop and Shopee
-  // promotions. Shopee-funded promotions are reimbursed to the seller, so
-  // they must be added back before deducting fees borne by the seller.
-  const platformFundedDiscount =
-    sum("shopeeDiscount") +
-    max("shopeeVoucher") +
-    max("shopeeCoins") +
-    max("shopeeComboDiscount") +
-    max("cardDiscount") +
-    max("tradeInBonus");
-  const sellerRevenue = reportedOrderValue
-    ? reportedOrderValue + platformFundedDiscount
-    : Math.max(
-        0,
-        productValue - sellerProductDiscount - sellerOrderDiscount,
-      );
-  const shippingCost = Math.max(
-    0,
-    max("expectedShippingFee") +
-      max("returnShippingFee") -
-      max("buyerShippingFee") -
-      max("shopeeShippingSubsidy"),
-  );
-  const platformCost =
-    max("fixedFee") + max("serviceFee") + max("transactionFee");
-  return Math.max(0, sellerRevenue - shippingCost - platformCost);
-}
-
 function refreshShopeeNetValues(rows: ShopeeRow[]) {
-  const groups = new Map<string, ShopeeRow[]>();
-  for (const row of rows) {
-    const key = shopeeOrderKey(row);
-    groups.set(key, [...(groups.get(key) || []), row]);
-  }
-  for (const group of groups.values()) {
+  for (const group of groupShopeeRows(rows).values()) {
     const netOrderValue = calculateShopeeNetOrderValue(group);
     for (const row of group) row.netOrderValue = netOrderValue;
   }
@@ -1131,98 +1000,6 @@ function catalogRow(input: Record<string, unknown>, id: number): CatalogRow {
   };
 }
 
-function catalogIdentityKey(skuValue: unknown, nameValue: unknown) {
-  const sku = text(skuValue).toUpperCase();
-  const name = text(nameValue)
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/đ/g, "d")
-    .toLocaleLowerCase("vi")
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-  return `${sku}:${name}`;
-}
-
-function productPriceKey(
-  skuValue: unknown,
-  nameValue: unknown,
-  comboRules?: ComboRule[],
-) {
-  const [sku, name] = catalogIdentityKey(skuValue, nameValue).split(":");
-  const rules =
-    comboRules && comboRules.length
-      ? comboRules
-      : typeof DEFAULT_COMBO_RULES !== "undefined"
-        ? DEFAULT_COMBO_RULES
-        : [];
-  const rule = rules.find((r) => r.sku.toUpperCase() === sku.toUpperCase());
-  if (rule) {
-    if (sku === "S002" && (name.includes("bra") || name === "bra")) return "S002:bra";
-
-    const fullSetSlug = catalogIdentityKey("", rule.fullSetLabel || "Full set").split(":")[1];
-    if (!name || name === "set" || name === fullSetSlug || name.includes("full set")) {
-      return `${rule.sku}:full-set`;
-    }
-
-    const matchedComps = rule.components.filter((comp) => {
-      const compSlug = catalogIdentityKey("", comp.name).split(":")[1];
-      if (comp.keywords && comp.keywords.length) {
-        return comp.keywords.some((kw) => {
-          const kwSlug = catalogIdentityKey("", kw).split(":")[1];
-          return kwSlug && name.includes(kwSlug);
-        });
-      }
-      return compSlug && name.includes(compSlug);
-    });
-
-    if (matchedComps.length > 1) {
-      return `${rule.sku}:full-set`;
-    }
-    if (matchedComps.length === 1) {
-      return `${rule.sku}:${matchedComps[0].key}`;
-    }
-    if (name.includes("set")) {
-      return `${rule.sku}:full-set`;
-    }
-  }
-  if (sku === "S001") {
-    if (
-      name.includes("full set") ||
-      name.includes("set ba lo") ||
-      (name.includes("set") && name.includes("tennis"))
-    )
-      return "S001:full-set";
-    if (name.includes("chan vay") || name === "vay") return "S001:chan-vay";
-    if (name.includes("ba lo") || name.includes("ao")) return "S001:ao";
-  }
-  if (sku === "S002") {
-    if (
-      !name ||
-      name.includes("full set") ||
-      name.includes("set yoga") ||
-      ((name.includes("yoga") || name.includes("pilates")) &&
-        !name.includes("ao") &&
-        !name.includes("quan") &&
-        !name.includes("bra"))
-    )
-      return "S002:full-set";
-    if (name.includes("quan")) return "S002:quan";
-    if (name.includes("bra")) return "S002:bra";
-    if (name.includes("ao")) return "S002:ao";
-  }
-  if (sku === "S003") {
-    if (
-      !name ||
-      name.includes("full set") ||
-      (name.includes("set") && !name.includes("ao") && !name.includes("quan"))
-    )
-      return "S003:full-set";
-    if (name.includes("quan")) return "S003:quan";
-    if (name.includes("ao")) return "S003:ao";
-  }
-  return `${sku}:${name}`;
-}
-
 function catalogPrice(
   state: StoreState,
   sku: string,
@@ -1256,15 +1033,9 @@ type ShopeeOrderSummary = {
   key: string;
   date: string;
   status: string;
-  trackingCode: string;
-  recipient: string;
   province: string;
   quantity: number;
   revenue: number;
-  received: number;
-  platformFees: number;
-  shippingFees: number;
-  productNames: string[];
   items: SoldItem[];
 };
 
@@ -1290,7 +1061,6 @@ function inventorySizeKey(size: string) {
 function adjustInventoryForOrder(
   state: StoreState,
   input: {
-    date: string;
     sku: string;
     productName: string;
     color: string;
@@ -1298,10 +1068,7 @@ function adjustInventoryForOrder(
     quantityChange: number;
   },
 ) {
-  const snapshotDate = state.inventoryRows.reduce(
-    (latest, row) => (row.snapshotDate > latest ? row.snapshotDate : latest),
-    "",
-  );
+  const snapshotDate = latestSnapshotDate(state.inventoryRows);
   if (!snapshotDate) return;
   const dayRows = state.inventoryRows.filter(
     (row) => row.snapshotDate === snapshotDate,
@@ -1312,51 +1079,18 @@ function adjustInventoryForOrder(
       row.sku === input.sku &&
       row.color.toLocaleLowerCase("vi") === normalizedColor,
   );
-  const comboRules =
-    state.settings?.comboRules ||
-    (typeof DEFAULT_COMBO_RULES !== "undefined" ? DEFAULT_COMBO_RULES : []);
-  const requestedKey = comboRules
-    ? productPriceKey(input.sku, input.productName, comboRules)
-    : productPriceKey(input.sku, input.productName);
-  const currentRule = comboRules.find((r) => r.sku.toUpperCase() === input.sku.toUpperCase());
-  const setDefinition =
-    currentRule && requestedKey === `${currentRule.sku}:full-set`
-      ? {
-          componentKeys: currentRule.components
-            .filter((c) => c.deductInFullSet !== false)
-            .map((c) => `${currentRule.sku}:${c.key}`),
-          componentLabel: currentRule.components
-            .filter((c) => c.deductInFullSet !== false)
-            .map((c) => c.name)
-            .join(" và "),
-        }
-      : requestedKey === "S001:full-set"
-        ? {
-            componentKeys: ["S001:ao", "S001:chan-vay"],
-            componentLabel: "Áo và Chân váy",
-          }
-        : requestedKey === "S002:full-set"
-          ? {
-              componentKeys: ["S002:ao", "S002:quan"],
-              componentLabel: "Áo và Quần",
-            }
-          : requestedKey === "S003:full-set"
-            ? {
-                componentKeys: ["S003:ao", "S003:quan"],
-                componentLabel: "Áo và Quần",
-              }
-            : null;
-  const fullSetRows = setDefinition
-      ? setDefinition.componentKeys.map((key) =>
-          matchingRows.find(
-            (row) => productPriceKey(row.sku, row.itemType, comboRules) === key,
-          ),
-        )
-      : [];
+  const comboRules = state.settings?.comboRules;
+  const requestedKey = productPriceKey(input.sku, input.productName, comboRules);
+  const setDefinition = fullSetDefinition(input.sku, requestedKey, comboRules);
   if (setDefinition) {
+    const fullSetRows = setDefinition.keys.map((key) =>
+      matchingRows.find(
+        (row) => productPriceKey(row.sku, row.itemType, comboRules) === key,
+      ),
+    );
     if (fullSetRows.some((row) => !row))
       throw new Error(
-        `Không tìm thấy đủ ${setDefinition.componentLabel} ${input.sku} · ${input.color} trong bảng kho ngày ${snapshotDate}.`,
+        `Không tìm thấy đủ ${setDefinition.label} ${input.sku} · ${input.color} trong bảng kho ngày ${snapshotDate}.`,
       );
     const sizeKey = inventorySizeKey(input.size);
     if (!sizeKey) throw new Error("Size sản phẩm không hợp lệ.");
@@ -1367,7 +1101,7 @@ function adjustInventoryForOrder(
         row[sizeKey] < Math.abs(input.quantityChange)
       )
         throw new Error(
-          `Full set ${input.sku} · ${input.color} · ${displaySize(input.size)} không còn đủ ${setDefinition.componentLabel}.`,
+          `Full set ${input.sku} · ${input.color} · ${displaySize(input.size)} không còn đủ ${setDefinition.label}.`,
         );
     }
     for (const row of fullSetRows) {
@@ -1413,7 +1147,6 @@ function setManualOrderStock(
   const quantityDirection = shouldDeduct ? -1 : 1;
   for (const item of order.items) {
     adjustInventoryForOrder(state, {
-      date: order.orderDate,
       sku: item.sku,
       productName: item.productName,
       color: item.color,
@@ -1477,7 +1210,6 @@ function adjustInventoryForShopeeRow(
   }
   try {
     adjustInventoryForOrder(state, {
-      date: row.orderDate,
       sku: row.sku,
       productName: row.productName,
       color: row.color,
@@ -1662,6 +1394,7 @@ function addSoldItem(
 
 function summarizeShopee(rows: ShopeeRow[]) {
   const groups = new Map<string, ShopeeOrderSummary>();
+  const rowsByOrder = groupShopeeRows(rows);
   const trackingDates = new Map(
     rows
       .filter((row) => row.trackingCode && row.orderDate)
@@ -1671,73 +1404,32 @@ function summarizeShopee(rows: ShopeeRow[]) {
     const rowDate = row.orderDate || trackingDates.get(row.trackingCode) || "";
     if (!rowDate) continue;
     const key = row.orderCode || row.trackingCode || `${rowDate}|${row.buyer}`;
-    const current = groups.get(key) || {
+    let current = groups.get(key);
+    if (!current) {
+      const orderRows = rowsByOrder.get(key) || [];
+      current = {
       key,
       date: rowDate,
       status: row.orderStatus,
-      trackingCode: row.trackingCode,
-      recipient: row.buyer,
       province: row.province,
       quantity: 0,
-      revenue: 0,
-      received: 0,
-      platformFees: 0,
-      shippingFees: 0,
-      productNames: [],
+      revenue:
+        Math.max(0, ...orderRows.map((item) => item.netOrderValue || 0)) ||
+        calculateShopeeNetOrderValue(orderRows),
       items: [],
-    };
+      };
+      groups.set(key, current);
+    }
     current.quantity += row.quantity || 0;
-    const orderRows = rows.filter((item) => shopeeOrderKey(item) === key);
-    current.revenue =
-      Math.max(0, ...orderRows.map((item) => item.netOrderValue || 0)) ||
-      calculateShopeeNetOrderValue(orderRows);
-    current.received = Math.max(
-      current.received,
-      row.buyerTotalPaid || row.orderValue,
-    );
-    current.platformFees = Math.max(
-      current.platformFees,
-      row.fixedFee + row.serviceFee + row.transactionFee,
-    );
-    current.shippingFees = Math.max(
-      current.shippingFees,
-      row.expectedShippingFee + row.returnShippingFee,
-    );
-    if (row.productName && !current.productNames.includes(row.productName))
-      current.productNames.push(row.productName);
     addSoldItem(current.items, row.sku, row.size, row.quantity || 0);
     if (row.orderStatus) current.status = row.orderStatus;
-    if (!current.recipient && row.buyer) current.recipient = row.buyer;
     if (!current.province && row.province) current.province = row.province;
-    groups.set(key, current);
   }
   return [...groups.values()];
 }
 
 const canceledShopee = (order: ShopeeOrderSummary) =>
   inactiveShopeeStatus(order.status);
-
-function todayInVietnam() {
-  const parts = new Intl.DateTimeFormat("en", {
-    timeZone: "Asia/Ho_Chi_Minh",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date());
-  const y = parts.find((p) => p.type === "year")?.value;
-  const m = parts.find((p) => p.type === "month")?.value;
-  const d = parts.find((p) => p.type === "day")?.value;
-  return y && m && d ? `${y}-${m}-${d}` : nowIso().slice(0, 10);
-}
-
-function safeSecretEqual(left: string, right: string) {
-  const a = Buffer.from(left);
-  const b = Buffer.from(right);
-  if (a.length !== b.length || a.length === 0) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
-  return diff === 0;
-}
 
 function generateWebhookSecret() {
   const bytes = crypto.getRandomValues(new Uint8Array(18));
@@ -1759,14 +1451,10 @@ function buildDailyReportMessageForState(state: StoreState, targetDate: string) 
     .filter((c) => c.type === "Chi")
     .reduce((sum, c) => sum + c.amount, 0);
 
-  const allCash = state.cash;
-  const totalIncome = allCash
-    .filter((c) => c.type === "Thu" || c.type === "Vốn vào" || c.type === "Vay")
-    .reduce((sum, c) => sum + c.amount, 0);
-  const totalExpense = allCash
-    .filter((c) => c.type === "Chi" || c.type === "Rút vốn" || c.type === "Trả nợ")
-    .reduce((sum, c) => sum + c.amount, 0);
-  const cashBalance = totalIncome - totalExpense;
+  const cashBalance = state.cash.reduce(
+    (sum, entry) => sum + cashFlowDirection(entry.type) * entry.amount,
+    0,
+  );
 
   const parts = targetDate.split("-");
   const formattedDate = parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : targetDate;
@@ -1807,7 +1495,7 @@ function insertManualOrderInState(state: StoreState, input: OrderInput) {
     throw new Error(
       "Đơn vị vận chuyển không còn tồn tại. Hãy tải lại trang và chọn lại.",
     );
-  const orderDate = text(input.orderDate) || todayInVietnam();
+  const orderDate = text(input.orderDate) || vietnamDateKey();
   const id = state.nextId++;
   const subtotal = items.reduce((sum, item) => sum + item.lineTotal, 0);
   const discountAmount = calculateOrderDiscount(
@@ -1896,7 +1584,7 @@ function insertManualOrderInState(state: StoreState, input: OrderInput) {
       amount: totalAmount - shippingFee,
       partner: order.customerName,
       reference: code,
-      note: "Tự động từ đơn hàng",
+      note: AUTO_INCOME_NOTE,
       transactionDate: orderDate,
     });
   addAudit(
@@ -1928,7 +1616,9 @@ function dispatchOrderTelegramAlerts(
 ) {
   if (!tgSettings?.enabled || !tgSettings.botToken || !tgSettings.chatId) return;
   const { botToken, chatId, notifyNewOrder, notifyLowStock } = tgSettings;
-  (async () => {
+  // Keep the worker alive until Telegram answers; a detached promise may be
+  // cancelled as soon as the order response is returned.
+  after(async () => {
     try {
       if (!options?.skipNewOrder && notifyNewOrder && order) {
         const msg = formatNewOrderMessage(order);
@@ -1941,7 +1631,7 @@ function dispatchOrderTelegramAlerts(
     } catch (e) {
       console.error("Failed to send Telegram notification:", e);
     }
-  })();
+  });
 }
 
 type TelegramUpdatePayload = {
@@ -1967,7 +1657,7 @@ async function handleTelegramWebhookRequest(request: Request) {
   }
 
   const secretHeader = request.headers.get("x-telegram-bot-api-secret-token") || "";
-  if (!safeSecretEqual(secretHeader, tg.webhookSecret)) {
+  if (!safeEqual(secretHeader, tg.webhookSecret)) {
     return NextResponse.json({ ok: false, error: "Secret token không hợp lệ." }, { status: 401 });
   }
 
@@ -2043,7 +1733,7 @@ async function handleTelegramWebhookRequest(request: Request) {
             paymentMethod: d.paymentMethod,
             paymentStatus: d.paymentStatus,
             deliveryStatus: d.deliveryStatus,
-            orderDate: todayInVietnam(),
+            orderDate: vietnamDateKey(),
             productId: first.productId,
             sku: first.sku,
             productName: first.productName,
@@ -2084,14 +1774,14 @@ async function handleTelegramWebhookRequest(request: Request) {
         await sendTelegramMessage(
           tg.botToken,
           authorizedChatId,
-          `❌ <b>Không thể lên đơn:</b> ${errorMsg}\n👉 <i>Bạn có thể chỉnh sửa và gửi lại tin nhắn hoặc nhập trực tiếp trên web.</i>`,
+          `❌ <b>Không thể lên đơn:</b> ${escapeHtml(errorMsg)}\n👉 <i>Bạn có thể chỉnh sửa và gửi lại tin nhắn hoặc nhập trực tiếp trên web.</i>`,
         );
         return NextResponse.json({ ok: true });
       }
 
       if (createdOrder && messageId) {
         const itemsSummary = createdOrder.items
-          .map((it) => `  • ${it.sku} · ${it.productName} (${it.color} · ${it.size}) x${it.quantity}`)
+          .map((it) => `  • ${escapeHtml(`${it.sku} · ${it.productName} (${it.color} · ${it.size})`)} x${it.quantity}`)
           .join("\n");
         await editTelegramMessage(
           tg.botToken,
@@ -2100,11 +1790,11 @@ async function handleTelegramWebhookRequest(request: Request) {
           [
             `✅ <b>ĐÃ LÊN ĐƠN THÀNH CÔNG #${createdCode}</b>`,
             `━━━━━━━━━━━━━━━━━━`,
-            `👤 <b>Khách hàng:</b> ${createdOrder.customerName} (${createdOrder.phone})`,
-            `📍 <b>Địa chỉ:</b> ${createdOrder.address}`,
+            `👤 <b>Khách hàng:</b> ${escapeHtml(createdOrder.customerName)} (${escapeHtml(createdOrder.phone)})`,
+            `📍 <b>Địa chỉ:</b> ${escapeHtml(createdOrder.address)}`,
             `📦 <b>Sản phẩm:</b>\n${itemsSummary}`,
             `💵 <b>Tổng tiền:</b> <b>${createdOrder.totalAmount.toLocaleString("vi-VN")} đ</b> (${createdOrder.paymentMethod} · ${createdOrder.paymentStatus})`,
-            `🚚 <b>Vận chuyển:</b> ${createdOrder.shippingProvider} · ${createdOrder.deliveryStatus}`,
+            `🚚 <b>Vận chuyển:</b> ${escapeHtml(createdOrder.shippingProvider)} · ${escapeHtml(createdOrder.deliveryStatus)}`,
             `<i>Đã đồng bộ vào sổ đơn hàng & vận chuyển trên Web!</i>`,
           ].join("\n"),
         );
@@ -2146,7 +1836,7 @@ async function handleTelegramWebhookRequest(request: Request) {
     }
 
     if (/^\/(baocao|report)(?:@\S+)?$/i.test(rawInput)) {
-      const { msg: reportMsg } = buildDailyReportMessageForState(state, todayInVietnam());
+      const { msg: reportMsg } = buildDailyReportMessageForState(state, vietnamDateKey());
       await sendTelegramMessage(tg.botToken, authorizedChatId, reportMsg);
       return NextResponse.json({ ok: true });
     }
@@ -2235,7 +1925,7 @@ export async function GET(request: Request) {
       {
         headers: {
           "content-type": "application/json; charset=utf-8",
-          "content-disposition": `attachment; filename="limit-sportswear-backup-${nowIso().slice(0, 10)}.json"`,
+          "content-disposition": `attachment; filename="limit-sportswear-backup-${vietnamDateKey()}.json"`,
           "cache-control": "private, no-store, max-age=0",
           "x-content-type-options": "nosniff",
         },
@@ -2248,11 +1938,8 @@ export async function GET(request: Request) {
     if (!adminOk && !staffEnabled) {
       return jsonError("Cổng nhập đơn hiện đang tạm đóng.", 403);
     }
-    const today = todayInVietnam();
-    const latestSnapshot = data.inventoryRows.reduce(
-      (latest, row) => (row.snapshotDate > latest ? row.snapshotDate : latest),
-      "",
-    );
+    const today = vietnamDateKey();
+    const latestSnapshot = latestSnapshotDate(data.inventoryRows);
     const manualChannels = data.settings.orderChannels.filter(
       (ch) => ch.id !== "shopee" && ch.name.trim().toLocaleLowerCase("vi") !== "shopee",
     );
@@ -2330,7 +2017,7 @@ export async function GET(request: Request) {
   const requestedMonth = url.searchParams.get("month");
   const month = /^\d{4}-\d{2}$/.test(requestedMonth || "")
     ? requestedMonth!
-    : nowIso().slice(0, 7);
+    : vietnamDateKey().slice(0, 7);
   const requestedPeriod = url.searchParams.get("period");
   const periodMode = requestedPeriod === "week" || requestedPeriod === "month"
     ? requestedPeriod
@@ -2445,15 +2132,8 @@ export async function GET(request: Request) {
     (sum, order) => sum + order.revenue,
     0,
   );
-  const shopeeReceived = monthShopeeOrders.reduce(
-    (sum, order) => sum + order.received,
-    0,
-  );
   // Monthly entered total is authoritative; do not double count per-order fees.
   const platformFees = periodMode === "month" ? data.monthlyPlatformFees[month] || 0 : 0;
-  const cashIncome = monthCash
-    .filter((entry) => entry.type === "Thu")
-    .reduce((sum, entry) => sum + entry.amount, 0);
   const cashExpense = monthCash
     .filter((entry) => entry.type === "Chi")
     .reduce((sum, entry) => sum + entry.amount, 0);
@@ -2477,11 +2157,7 @@ export async function GET(request: Request) {
       date: entry.transactionDate.slice(0, 10),
       category: entry.category || "Chi khác",
       amount: entry.amount,
-    }))
-    .sort(
-      (a, b) =>
-        b.date.localeCompare(a.date) || String(b.id).localeCompare(String(a.id)),
-    );
+    }));
   if (platformFees > 0)
     cashExpenses.push({
       id: `platform-fee-${month}`,
@@ -2493,7 +2169,7 @@ export async function GET(request: Request) {
     (a, b) =>
       b.date.localeCompare(a.date) || String(b.id).localeCompare(String(a.id)),
   );
-  const today = nowIso().slice(0, 10);
+  const today = vietnamDateKey();
   const monthEnd = periodEnd;
   const latestSnapshot = data.inventoryRows.reduce(
     (latest, row) =>
@@ -2595,7 +2271,6 @@ export async function GET(request: Request) {
     month,
     period: { mode: periodMode, start: periodStart, end: periodEnd },
     dashboardSettings: data.settings.dashboard,
-    comboRules: data.settings.comboRules,
     summary: {
       todayOrders:
         activeOrders.filter((order) => order.orderDate.startsWith(today))
@@ -2792,19 +2467,6 @@ export async function POST(request: Request) {
       });
     }
 
-    if (action === "getTelegramWebhookStatus") {
-      const { data: current } = await readState();
-      const botToken = current.settings.telegram?.botToken || "";
-      if (!botToken) {
-        return jsonError("Chưa cấu hình Bot Token.");
-      }
-      const info = await getTelegramWebhookInfo(botToken);
-      if (!info.ok) {
-        return jsonError(info.description || "Không kiểm tra được trạng thái Webhook.");
-      }
-      return NextResponse.json({ ok: true, info: info.result });
-    }
-
     if (action === "testTelegram") {
       const incoming = (body.telegram || {}) as Record<string, unknown>;
       let botToken = text(incoming.botToken);
@@ -2835,7 +2497,7 @@ export async function POST(request: Request) {
         return jsonError("Chưa cấu hình Bot Token hoặc Chat ID Telegram.");
       }
 
-      const targetDate = text(body.date) || todayInVietnam();
+      const targetDate = text(body.date) || vietnamDateKey();
       const { formattedDate, msg } = buildDailyReportMessageForState(state, targetDate);
 
       const res = await sendTelegramMessage(tg.botToken, tg.chatId, msg);
@@ -2893,14 +2555,14 @@ export async function POST(request: Request) {
       const rawComponents = Array.isArray(rawRule?.components) ? rawRule.components : [];
       if (!rawComponents.length)
         return jsonError("Cần ít nhất một món thành phần trong set.");
-      const components: ComboComponent[] = rawComponents.map((c: any) => {
+      const components: ComboComponent[] = rawComponents.map((c: Omit<Partial<ComboComponent>, "keywords"> & { keywords?: unknown }) => {
         const cName = text(c.name);
-        const cKey = text(c.key) || catalogIdentityKey("", cName).split(":")[1].replace(/\s+/g, "-");
+        const cKey = text(c.key) || nameSlug(cName).replace(/\s+/g, "-");
         const keywords = Array.isArray(c.keywords)
-          ? c.keywords.map((k: any) => text(k)).filter(Boolean)
+          ? c.keywords.map(text).filter(Boolean)
           : typeof c.keywords === "string"
-            ? c.keywords.split(",").map((k: string) => text(k)).filter(Boolean)
-            : [catalogIdentityKey("", cName).split(":")[1]];
+            ? c.keywords.split(",").map(text).filter(Boolean)
+            : [nameSlug(cName)];
         return {
           name: cName,
           key: cKey,
@@ -2942,6 +2604,8 @@ export async function POST(request: Request) {
     if (action === "deleteComboRule") {
       const sku = text(body.sku).toUpperCase();
       if (!sku) return jsonError("Mã sản phẩm (SKU) không hợp lệ.");
+      if (isDefaultComboSku(sku))
+        return jsonError(`${sku} là set mặc định nên không thể xóa. Bạn có thể bấm Sửa để thay đổi cấu hình.`);
       await mutateState((state) => {
         state.settings.comboRules ||= structuredClone(DEFAULT_COMBO_RULES);
         state.settings.comboRules = state.settings.comboRules.filter(
@@ -3021,56 +2685,10 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, id: savedId });
     }
 
-    if (action === "createProduct") {
-      const input = (body.product ?? {}) as ProductInput;
-      const sku = input.sku?.trim().toUpperCase();
-      const name = input.name?.trim();
-      const salePrice = Number(input.salePrice);
-      const stock = Number(input.stock);
-      const lowStockThreshold = Number(input.lowStockThreshold) || 5;
-      if (
-        !sku ||
-        !name ||
-        !Number.isInteger(salePrice) ||
-        salePrice < 0 ||
-        !Number.isInteger(stock) ||
-        stock < 0
-      )
-        return jsonError(
-          "Vui lòng nhập đủ mã hàng, tên, giá và tồn kho hợp lệ.",
-        );
-      let id = 0;
-      await mutateState((state) => {
-        if (state.products.some((p) => p.sku === sku))
-          throw new Error("Mã hàng đã tồn tại.");
-        id = state.nextId++;
-        state.products.push({
-          id,
-          sku,
-          name,
-          color: input.color?.trim() || "",
-          size: input.size?.trim() || "",
-          salePrice,
-          stock,
-          lowStockThreshold,
-        });
-        state.movements.unshift({
-          id: state.nextId++,
-          quantityChange: stock,
-          reason: "Tồn đầu",
-          createdAt: nowIso(),
-          sku,
-          productName: name,
-        });
-        addAudit(state, "Sản phẩm", id, "Tạo mới", `${sku} · tồn ${stock}`);
-      });
-      return NextResponse.json({ ok: true, id });
-    }
-
     if (action === "createOrder" || action === "staffCreateOrder") {
       const input = (body.order ?? {}) as OrderInput;
       const isStaffSubmission = action === "staffCreateOrder";
-      const safeOrderDate = text(input.orderDate) || todayInVietnam();
+      const safeOrderDate = text(input.orderDate) || vietnamDateKey();
       if (isStaffSubmission && isPastMonth(monthFrom(safeOrderDate))) {
         return jsonError("Nhân viên chỉ được nhập đơn trong tháng hiện tại.");
       }
@@ -3243,7 +2861,7 @@ export async function POST(request: Request) {
             amount: totalAmount - shippingFee,
             partner: order.customerName,
             reference: order.code,
-            note: "Tự động từ đơn hàng",
+            note: AUTO_INCOME_NOTE,
             transactionDate: orderDate,
           };
           if (cashIndex >= 0) state.cash[cashIndex] = value;
@@ -3279,7 +2897,6 @@ export async function POST(request: Request) {
             continue;
           }
           adjustInventoryForOrder(state, {
-            date: order.orderDate,
             sku: item.sku,
             productName: item.productName,
             color: item.color,
@@ -3314,37 +2931,6 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true });
     }
 
-    if (action === "deleteProduct") {
-      const productId = Number(body.productId);
-      await mutateState((state) => {
-        const index = state.products.findIndex((item) => item.id === productId);
-        if (index < 0) throw new Error("Không tìm thấy sản phẩm.");
-        const product = state.products[index];
-        if (
-          state.orders.some(
-            (order) =>
-              order.productId === productId ||
-              order.items.some((item) => item.productId === productId),
-          )
-        )
-          throw new Error(
-            "Sản phẩm đã phát sinh đơn hàng nên không thể xóa. Bạn có thể điều chỉnh tồn kho về 0.",
-          );
-        state.products.splice(index, 1);
-        state.movements = state.movements.filter(
-          (movement) => movement.sku !== product.sku,
-        );
-        addAudit(
-          state,
-          "Sản phẩm",
-          productId,
-          "Xóa",
-          `${product.sku} · ${product.name}`,
-        );
-      });
-      return NextResponse.json({ ok: true });
-    }
-
     if (action === "exchangeOrderSize") {
       await mutateState((state) => {
         const order = state.orders.find((row) => row.id === Number(body.orderId));
@@ -3362,7 +2948,7 @@ export async function POST(request: Request) {
           throw new Error("Hãy chọn size nhận khác size trả.");
         if (!state.inventoryRows.length) throw new Error("Chưa có bảng tồn kho để đổi size.");
         const oldSize = item.size;
-        const stockInput = { date: nowIso(), sku: item.sku, productName: item.productName, color: item.color };
+        const stockInput = { sku: item.sku, productName: item.productName, color: item.color };
         adjustInventoryForOrder(state, { ...stockInput, size: oldSize, quantityChange: quantity });
         adjustInventoryForOrder(state, { ...stockInput, size: newSize, quantityChange: -quantity });
         if (quantity === item.quantity) item.size = newSize;
@@ -3375,100 +2961,6 @@ export async function POST(request: Request) {
         for (const [size, delta] of [[oldSize, quantity], [newSize, -quantity]] as const)
           state.movements.unshift({ id: state.nextId++, ...stockInput, size, quantityChange: delta, reason: "Đổi size", createdAt: nowIso(), orderCode: order.code, note: text(body.note) });
         addAudit(state, "Đơn hàng", order.id, "Đổi size", `${order.code} · ${item.sku} · ${item.productName} · ${item.color} · ${oldSize} → ${newSize} × ${quantity} · ${text(body.note)}`);
-      });
-      return NextResponse.json({ ok: true });
-    }
-
-    if (action === "updateOrder") {
-      const orderId = Number(body.orderId);
-      const deliveryStatus = String(body.deliveryStatus || "");
-      const paymentStatus = String(body.paymentStatus || "");
-      if (!deliveryStatus || !paymentStatus)
-        return jsonError("Trạng thái không hợp lệ.");
-      await mutateState((state) => {
-        const order = state.orders.find((item) => item.id === orderId);
-        if (!order) throw new Error("Không tìm thấy đơn hàng.");
-        setManualOrderStock(
-          state,
-          order,
-          deliveryUsesStock(deliveryStatus),
-        );
-        order.deliveryStatus = deliveryStatus;
-        order.paymentStatus = paymentStatus;
-        order.reconciliationStatus =
-          isPaidOrder(paymentStatus) ? "Đã khớp" : "Chưa xử lý";
-        const shipment = state.spxRows.find(
-          (row) => row.sourceOrderCode === order.code,
-        );
-        if (shipment) shipment.status = deliveryStatus;
-        const reconciliation = state.reconciliations.find(
-          (item) => item.orderId === orderId,
-        );
-        if (reconciliation)
-          Object.assign(reconciliation, {
-            status: order.reconciliationStatus,
-            discrepancyType:
-              isPaidOrder(paymentStatus) ? "Khớp đủ" : "Chờ tiền về",
-            actualAmount: isPaidOrder(paymentStatus) ? order.totalAmount : 0,
-            resolvedAt: isPaidOrder(paymentStatus) ? nowIso() : undefined,
-          });
-        const cashIndex = state.cash.findIndex(
-          (item) =>
-            item.type === "Thu" &&
-            item.reference === order.code &&
-            item.note === "Tự động từ đơn hàng",
-        );
-        if (isPaidOrder(paymentStatus)) {
-          const income = {
-            id: cashIndex >= 0 ? state.cash[cashIndex].id : state.nextId++,
-            type: "Thu",
-            category: "Tiền bán hàng",
-            amount: manualOrderRevenue(order),
-            partner: order.customerName,
-            reference: order.code,
-            note: "Tự động từ đơn hàng",
-            transactionDate: nowIso(),
-          };
-          if (cashIndex >= 0) state.cash[cashIndex] = income;
-          else state.cash.unshift(income);
-        } else if (cashIndex >= 0) state.cash.splice(cashIndex, 1);
-        addAudit(
-          state,
-          "Đơn hàng",
-          orderId,
-          "Cập nhật trạng thái",
-          `${deliveryStatus} · ${paymentStatus}`,
-        );
-      });
-      return NextResponse.json({ ok: true });
-    }
-
-    if (action === "adjustStock") {
-      const productId = Number(body.productId);
-      const quantityChange = Number(body.quantityChange);
-      const reason = String(body.reason || "Điều chỉnh kho").trim();
-      if (!Number.isInteger(quantityChange) || quantityChange === 0)
-        return jsonError("Số lượng điều chỉnh không hợp lệ.");
-      await mutateState((state) => {
-        const product = state.products.find((item) => item.id === productId);
-        if (!product || product.stock + quantityChange < 0)
-          throw new Error("Điều chỉnh này sẽ làm tồn kho âm.");
-        product.stock += quantityChange;
-        state.movements.unshift({
-          id: state.nextId++,
-          quantityChange,
-          reason,
-          createdAt: nowIso(),
-          sku: product.sku,
-          productName: product.name,
-        });
-        addAudit(
-          state,
-          "Sản phẩm",
-          productId,
-          "Điều chỉnh kho",
-          `${quantityChange > 0 ? "+" : ""}${quantityChange} · ${reason}`,
-        );
       });
       return NextResponse.json({ ok: true });
     }
@@ -3522,45 +3014,16 @@ export async function POST(request: Request) {
         }
         const sameColor = (value: string) =>
           catalogIdentityKey("", value) === catalogIdentityKey("", color);
-        const comboRules =
-          state.settings?.comboRules ||
-          (typeof DEFAULT_COMBO_RULES !== "undefined" ? DEFAULT_COMBO_RULES : []);
+        const comboRules = state.settings?.comboRules;
         const requestedKey = productPriceKey(sku, itemType, comboRules);
-        const currentRule = comboRules.find((r) => r.sku.toUpperCase() === sku.toUpperCase());
-        const fullSetDefinition =
-          currentRule && requestedKey === `${currentRule.sku}:full-set`
-            ? {
-                keys: currentRule.components
-                  .filter((c) => c.deductInFullSet !== false)
-                  .map((c) => `${currentRule.sku}:${c.key}`),
-                label: currentRule.components
-                  .filter((c) => c.deductInFullSet !== false)
-                  .map((c) => c.name)
-                  .join(" và "),
-              }
-            : requestedKey === "S001:full-set"
-              ? {
-                  keys: ["S001:ao", "S001:chan-vay"],
-                  label: "Áo và Chân váy",
-                }
-              : requestedKey === "S002:full-set"
-                ? {
-                    keys: ["S002:ao", "S002:quan"],
-                    label: "Áo và Quần",
-                  }
-                : requestedKey === "S003:full-set"
-                  ? {
-                      keys: ["S003:ao", "S003:quan"],
-                      label: "Áo và Quần",
-                    }
-                  : null;
-        let inventories = fullSetDefinition
-          ? fullSetDefinition.keys.map((key) =>
+        const fullSet = fullSetDefinition(sku, requestedKey, comboRules);
+        let inventories = fullSet
+          ? fullSet.keys.map((key) =>
               dayRows.find(
                 (row) =>
                   row.sku === sku &&
                   sameColor(row.color) &&
-                  productPriceKey(row.sku, row.itemType) === key,
+                  productPriceKey(row.sku, row.itemType, comboRules) === key,
               ),
             )
           : [
@@ -3572,30 +3035,22 @@ export async function POST(request: Request) {
                   sameColor(row.color),
               ),
             ];
-        if (!fullSetDefinition && !inventories[0]) {
+        if (!fullSet && !inventories[0]) {
           const candidates = dayRows.filter(
             (row) => row.sku === sku && sameColor(row.color) &&
-              (productPriceKey(row.sku, row.itemType) === requestedKey ||
+              (productPriceKey(row.sku, row.itemType, comboRules) === requestedKey ||
                 (!row.itemType.trim() && state.catalogRows.filter((item) => item.sku === sku).length === 1)),
           );
           if (candidates.length === 1) inventories = [candidates[0]];
         }
         if (inventories.some((inventory) => !inventory)) {
-          if (fullSetDefinition)
+          if (fullSet)
             throw new Error(
-              `Không tìm thấy đủ ${fullSetDefinition.label} ${sku} · ${color} trong bảng kho ngày ${transactionDate}.`,
+              `Không tìm thấy đủ ${fullSet.label} ${sku} · ${color} trong bảng kho ngày ${transactionDate}.`,
             );
           throw new Error("Không tìm thấy đúng mã, loại sản phẩm và màu trong kho của ngày này. Hãy chọn biến thể đã có trong bảng kiểm kho; hệ thống không tự tạo sản phẩm mới.");
         }
-        const sizeKey = (
-          {
-            S: "sizeS",
-            M: "sizeM",
-            L: "sizeL",
-            "Free size": "freeSize",
-            Oversize: "oversize",
-          } as const
-        )[size as "S" | "M" | "L" | "Free size" | "Oversize"];
+        const sizeKey = inventorySizeKey(size);
         const quantityChange = eventType === "Hàng lỗi" ? -quantity : quantity;
         const resolvedInventories = inventories.filter(
           (inventory): inventory is InventoryRow => Boolean(inventory),
@@ -3614,14 +3069,14 @@ export async function POST(request: Request) {
               row.sku === sku &&
               sameColor(row.color) &&
               displaySize(row.size) === size &&
-              productPriceKey(row.sku, row.name) ===
-                productPriceKey(inventory.sku, inventory.itemType),
+              productPriceKey(row.sku, row.name, comboRules) ===
+                productPriceKey(inventory.sku, inventory.itemType, comboRules),
           );
           if (product)
             product.stock = Math.max(0, product.stock + quantityChange);
         }
         const inventory = resolvedInventories[0];
-        const productName = fullSetDefinition ? "Full set" : inventory.itemType || itemType || "Sản phẩm";
+        const productName = fullSet ? "Full set" : inventory.itemType || itemType || "Sản phẩm";
         state.movements.unshift({
           id: state.nextId++,
           quantityChange,
@@ -3662,27 +3117,14 @@ export async function POST(request: Request) {
           !movement.color ||
           value.toLocaleLowerCase("vi") ===
             movement.color.toLocaleLowerCase("vi");
-        const comboRules =
-          state.settings?.comboRules ||
-          (typeof DEFAULT_COMBO_RULES !== "undefined" ? DEFAULT_COMBO_RULES : []);
+        const comboRules = state.settings?.comboRules;
         const movementKey = productPriceKey(
           movement.sku,
           movement.productName,
           comboRules,
         );
-        const currentRule = comboRules.find((r) => r.sku.toUpperCase() === movement.sku.toUpperCase());
         const fullSetKeys =
-          currentRule && movementKey === `${currentRule.sku}:full-set`
-            ? currentRule.components
-                .filter((c) => c.deductInFullSet !== false)
-                .map((c) => `${currentRule.sku}:${c.key}`)
-            : movementKey === "S001:full-set"
-              ? ["S001:ao", "S001:chan-vay"]
-              : movementKey === "S002:full-set"
-                ? ["S002:ao", "S002:quan"]
-                : movementKey === "S003:full-set"
-                  ? ["S003:ao", "S003:quan"]
-                  : [];
+          fullSetDefinition(movement.sku, movementKey, comboRules)?.keys ?? [];
         const inventories = fullSetKeys.length
           ? fullSetKeys.map((key) =>
               state.inventoryRows.find(
@@ -3690,7 +3132,7 @@ export async function POST(request: Request) {
                   row.snapshotDate === transactionDate &&
                   row.sku === movement.sku &&
                   sameColor(row.color) &&
-                  productPriceKey(row.sku, row.itemType) === key,
+                  productPriceKey(row.sku, row.itemType, comboRules) === key,
               ),
             )
           : [
@@ -3699,7 +3141,7 @@ export async function POST(request: Request) {
                   row.snapshotDate === transactionDate &&
                   row.sku === movement.sku &&
                   sameColor(row.color) &&
-                  productPriceKey(row.sku, row.itemType) === movementKey,
+                  productPriceKey(row.sku, row.itemType, comboRules) === movementKey,
               ) ||
                 state.inventoryRows.find(
                   (row) =>
@@ -3711,15 +3153,7 @@ export async function POST(request: Request) {
         if (inventories.some((inventory) => !inventory))
           throw new Error("Không tìm thấy dòng tồn kho để hoàn tác.");
         const movementSize = displaySize(text(movement.size));
-        const sizeKey = (
-          {
-            S: "sizeS",
-            M: "sizeM",
-            L: "sizeL",
-            "Free size": "freeSize",
-            Oversize: "oversize",
-          } as const
-        )[movementSize as "S" | "M" | "L" | "Free size" | "Oversize"];
+        const sizeKey = inventorySizeKey(movementSize);
         if (!sizeKey) throw new Error("Size của lần ghi nhận không hợp lệ.");
         const reversal = -movement.quantityChange;
         const resolvedInventories = inventories.filter(
@@ -3739,8 +3173,8 @@ export async function POST(request: Request) {
               row.sku === movement.sku &&
               sameColor(row.color) &&
               displaySize(row.size) === movementSize &&
-              productPriceKey(row.sku, row.name) ===
-                productPriceKey(inventory.sku, inventory.itemType),
+              productPriceKey(row.sku, row.name, comboRules) ===
+                productPriceKey(inventory.sku, inventory.itemType, comboRules),
           );
           if (product && product.stock + reversal >= 0)
             product.stock += reversal;
@@ -3779,7 +3213,7 @@ export async function POST(request: Request) {
           partner: input.partner?.trim() || "",
           reference: input.reference?.trim() || "",
           note: input.note?.trim() || "",
-          transactionDate: input.transactionDate || nowIso(),
+          transactionDate: input.transactionDate || vietnamDateKey(),
         });
         addAudit(state, "Thu chi", id, "Tạo giao dịch", `${type} · ${amount}`);
       });
@@ -3805,46 +3239,6 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true });
     }
 
-    if (action === "reconcile") {
-      const orderId = Number(body.orderId);
-      const status = String(body.status || "Chưa xử lý");
-      const actualAmount = Number(body.actualAmount) || 0;
-      const note = String(body.note || "");
-      await mutateState((state) => {
-        const order = state.orders.find((item) => item.id === orderId);
-        const reconciliation = state.reconciliations.find(
-          (item) => item.orderId === orderId,
-        );
-        if (!order || !reconciliation)
-          throw new Error("Không tìm thấy đơn hàng.");
-        const discrepancyType =
-          actualAmount === order.totalAmount
-            ? "Khớp đủ"
-            : actualAmount === 0
-              ? "Chờ tiền về"
-              : "Lệch số tiền";
-        Object.assign(reconciliation, {
-          status,
-          discrepancyType,
-          actualAmount,
-          note,
-          resolvedAt:
-            status === "Đã xử lý" || status === "Đã khớp"
-              ? nowIso()
-              : undefined,
-        });
-        order.reconciliationStatus = status;
-        addAudit(
-          state,
-          "Đối soát",
-          orderId,
-          "Cập nhật",
-          `${status} · thực nhận ${actualAmount}`,
-        );
-      });
-      return NextResponse.json({ ok: true });
-    }
-
     if (action === "returnOrder") {
       const orderId = Number(body.orderId);
       const refundAmount = Number(body.refundAmount) || 0;
@@ -3856,7 +3250,7 @@ export async function POST(request: Request) {
           throw new Error("Đơn hàng không tồn tại hoặc đã được hoàn trước đó.");
         const returnDate = /^\d{4}-\d{2}-\d{2}$/.test(requestedReturnDate)
           ? requestedReturnDate
-          : nowIso().slice(0, 10);
+          : vietnamDateKey();
         const restoredStock = order.stockDeducted;
         const previousDeliveryStatus = order.deliveryStatus;
         const previousPaymentStatus = order.paymentStatus;
@@ -3867,7 +3261,6 @@ export async function POST(request: Request) {
         if (restoredStock)
           for (const item of order.items) {
             adjustInventoryForOrder(state, {
-              date: returnDate,
               sku: item.sku,
               productName: item.productName,
               color: item.color,
@@ -3891,7 +3284,7 @@ export async function POST(request: Request) {
           (entry) =>
             entry.type === "Thu" &&
             entry.reference === order.code &&
-            entry.note === "Tự động từ đơn hàng",
+            entry.note === AUTO_INCOME_NOTE,
         );
         if (automaticIncome) automaticIncome.amount = 0;
         if (shipment) shipment.status = "Hoàn hàng";
@@ -3961,7 +3354,7 @@ export async function POST(request: Request) {
           throw new Error("Đơn Shopee này đã được hoàn trước đó.");
         const returnDate = /^\d{4}-\d{2}-\d{2}$/.test(requestedReturnDate)
           ? requestedReturnDate
-          : nowIso().slice(0, 10);
+          : vietnamDateKey();
         const previousShopeeRows = orderRows.map((row) => ({
           id: row.id,
           orderStatus: row.orderStatus,
@@ -4043,7 +3436,7 @@ export async function POST(request: Request) {
             (entry) =>
               entry.type === "Thu" &&
               entry.reference === order.code &&
-              entry.note === "Tự động từ đơn hàng",
+              entry.note === AUTO_INCOME_NOTE,
           );
           if (automaticIncome)
             automaticIncome.amount = manualOrderRevenue(order);
@@ -4232,7 +3625,7 @@ export async function POST(request: Request) {
               (row) =>
                 row.type === "Thu" &&
                 row.reference === order.code &&
-                row.note === "Tự động từ đơn hàng",
+                row.note === AUTO_INCOME_NOTE,
             );
             if (cash) cash.amount = manualOrderRevenue(order);
           }
@@ -4324,7 +3717,12 @@ export async function POST(request: Request) {
           if (index < 0) throw new Error("Không tìm thấy dòng dữ liệu.");
           rows.splice(index, 1);
         };
-        if (sheet === "shopee") remove(state.shopeeRows);
+        if (sheet === "shopee") {
+          const row = state.shopeeRows.find((item) => item.id === rowId);
+          if (row?.stockDeducted) adjustInventoryForShopeeRow(state, row, 1);
+          remove(state.shopeeRows);
+          refreshShopeeNetValues(state.shopeeRows);
+        }
         else if (sheet === "spx") remove(state.spxRows);
         else if (sheet === "inventory") remove(state.inventoryRows);
         else if (sheet === "catalog") remove(state.catalogRows);
@@ -4340,77 +3738,6 @@ export async function POST(request: Request) {
         addAudit(state, entityName, rowId, "Xóa dòng", sheet.toUpperCase());
       });
       return NextResponse.json({ ok: true });
-    }
-
-    if (action === "importWorkbookData") {
-      const shopee = Array.isArray(body.shopeeRows)
-        ? (body.shopeeRows.slice(0, 500) as Record<string, unknown>[])
-        : [];
-      const spx = Array.isArray(body.spxRows)
-        ? (body.spxRows.slice(0, 500) as Record<string, unknown>[])
-        : [];
-      const inventory = Array.isArray(body.inventoryRows)
-        ? (body.inventoryRows.slice(0, 500) as Record<string, unknown>[])
-        : [];
-      const catalog = Array.isArray(body.catalogRows)
-        ? (body.catalogRows.slice(0, 500) as Record<string, unknown>[])
-        : [];
-      await mutateState((state) => {
-        const spxProvider =
-          state.settings.shippingProviders.find((option) => option.id === "spx")
-            ?.name || "SPX";
-        state.shopeeRows = shopee.map((row) => shopeeRow(row, state.nextId++));
-        state.spxRows = spx.map((row) =>
-          spxRow(
-            { ...row, provider: text(row.provider) || spxProvider },
-            state.nextId++,
-          ),
-        );
-        state.inventoryRows = inventory.map((row) =>
-          inventoryRow(row, state.nextId++),
-        );
-        state.catalogRows = catalog.map((row) =>
-          catalogRow(row, state.nextId++),
-        );
-        const latestSnapshot = state.inventoryRows.reduce(
-          (latest, row) =>
-            row.snapshotDate > latest ? row.snapshotDate : latest,
-          "",
-        );
-        const stockBySku = state.inventoryRows
-          .filter((row) => row.snapshotDate === latestSnapshot)
-          .reduce<Record<string, number>>((result, row) => {
-            if (row.sku) result[row.sku] = (result[row.sku] || 0) + row.total;
-            return result;
-          }, {});
-        if (!state.products.length)
-          state.products = state.catalogRows.map((row) => ({
-            id: state.nextId++,
-            sku: row.sku,
-            name: row.name,
-            color: "",
-            size: "",
-            salePrice: row.price,
-            stock: stockBySku[row.sku] || 0,
-            lowStockThreshold: 5,
-          }));
-        addAudit(
-          state,
-          "Dữ liệu hệ thống",
-          0,
-          "Nhập dữ liệu",
-          `${state.shopeeRows.length} dòng Shopee · ${state.spxRows.length} dòng vận chuyển · ${state.inventoryRows.length} dòng tồn kho · ${state.catalogRows.length} mã hàng`,
-        );
-      });
-      return NextResponse.json({
-        ok: true,
-        counts: {
-          shopee: shopee.length,
-          spx: spx.length,
-          inventory: inventory.length,
-          catalog: catalog.length,
-        },
-      });
     }
 
     if (action === "importMonthlyWorkbookRows") {
@@ -4489,10 +3816,22 @@ export async function POST(request: Request) {
               `Không tìm thấy vận đơn SPX thuộc tháng ${month.slice(5, 7)}/${month.slice(0, 4)}.`,
             );
           const incomingCodes = new Set(parsed.map((row) => row.trackingCode));
+          // Shipments created from manual orders and other carriers are not in
+          // the SPX file, so replacing the month must not delete them.
+          const orderCodeByTracking = new Map(
+            state.spxRows
+              .filter((row) => row.sourceOrderCode)
+              .map((row) => [row.trackingCode, row.sourceOrderCode]),
+          );
+          for (const row of parsed)
+            row.sourceOrderCode ||=
+              orderCodeByTracking.get(row.trackingCode) || "";
           state.spxRows = state.spxRows.filter(
             (row) =>
-              !row.createDate.startsWith(month) &&
-              !incomingCodes.has(row.trackingCode),
+              !incomingCodes.has(row.trackingCode) &&
+              (Boolean(row.sourceOrderCode) ||
+                row.provider !== spxProvider ||
+                !row.createDate.startsWith(month)),
           );
           state.spxRows.unshift(...parsed);
           imported = parsed.length;
@@ -4506,85 +3845,6 @@ export async function POST(request: Request) {
         );
       });
       return NextResponse.json({ ok: true, imported });
-    }
-
-    if (action === "importProducts") {
-      const rows = Array.isArray(body.rows)
-        ? (body.rows.slice(0, 100) as ProductInput[])
-        : [];
-      const valid = rows
-        .map((p) => ({
-          sku: p.sku?.trim().toUpperCase(),
-          name: p.name?.trim(),
-          color: p.color?.trim() || "",
-          size: p.size?.trim() || "",
-          salePrice: Number(p.salePrice),
-          stock: Number(p.stock),
-          lowStockThreshold: Number(p.lowStockThreshold) || 5,
-        }))
-        .filter(
-          (p) =>
-            p.sku &&
-            p.name &&
-            Number.isInteger(p.salePrice) &&
-            p.salePrice >= 0 &&
-            Number.isInteger(p.stock) &&
-            p.stock >= 0,
-        );
-      if (!valid.length) return jsonError("Không có dòng dữ liệu hợp lệ.");
-      await mutateState((state) => {
-        for (const input of valid) {
-          const existing = state.products.find((p) => p.sku === input.sku);
-          if (existing) {
-            const change = input.stock - existing.stock;
-            Object.assign(existing, input);
-            if (change)
-              state.movements.unshift({
-                id: state.nextId++,
-                quantityChange: change,
-                reason: "Nhập tệp điều chỉnh",
-                createdAt: nowIso(),
-                sku: existing.sku,
-                productName: existing.name,
-              });
-            addAudit(
-              state,
-              "Sản phẩm",
-              existing.id,
-              "Nhập tệp",
-              `${input.sku} · tồn ${input.stock}`,
-            );
-          } else {
-            const id = state.nextId++;
-            state.products.push({
-              id,
-              sku: input.sku!,
-              name: input.name!,
-              color: input.color,
-              size: input.size,
-              salePrice: input.salePrice,
-              stock: input.stock,
-              lowStockThreshold: input.lowStockThreshold,
-            });
-            state.movements.unshift({
-              id: state.nextId++,
-              quantityChange: input.stock,
-              reason: "Nhập tệp ban đầu",
-              createdAt: nowIso(),
-              sku: input.sku!,
-              productName: input.name!,
-            });
-            addAudit(
-              state,
-              "Sản phẩm",
-              id,
-              "Nhập tệp",
-              `${input.sku} · tồn ${input.stock}`,
-            );
-          }
-        }
-      });
-      return NextResponse.json({ ok: true, count: valid.length });
     }
 
     if (action === "saveTaxDeclaration") {

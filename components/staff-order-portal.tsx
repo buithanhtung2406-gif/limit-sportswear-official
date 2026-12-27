@@ -16,11 +16,10 @@ import { Label } from "@/components/ui/label";
 import { toast, Toaster } from "sonner";
 import {
   parseOrderMessage,
-  parserIdentityKey,
-  parserProductPriceKey,
   type ParsedOrderDraft,
   type ParserComboRule,
 } from "@/lib/order-message-parser";
+import { catalogIdentityKey, productPriceKey } from "@/lib/combo-rules";
 
 type NamedOption = { id: string; name: string };
 type StaffCatalogRow = { id: number; sku: string; name: string; price: number };
@@ -185,8 +184,8 @@ export function StaffOrderPortal() {
               price:
                 data.catalogRows.find(
                   (item) =>
-                    parserProductPriceKey(item.sku, item.name, rules) ===
-                    parserProductPriceKey(row.sku, row.itemType, rules),
+                    productPriceKey(item.sku, item.name, rules) ===
+                    productPriceKey(row.sku, row.itemType, rules),
                 )?.price ??
                 data.products.find((product) => product.sku === row.sku)
                   ?.salePrice ??
@@ -197,12 +196,12 @@ export function StaffOrderPortal() {
             name: row.name,
             price: row.price,
           })),
-        ].map((c) => [parserIdentityKey(c.sku, c.name), c]),
+        ].map((c) => [catalogIdentityKey(c.sku, c.name), c]),
       ).values(),
     ];
 
     const map = new Map(
-      rawChoices.map((c) => [parserIdentityKey(c.sku, c.name), c]),
+      rawChoices.map((c) => [catalogIdentityKey(c.sku, c.name), c]),
     );
 
     const setDefinitions: Record<string, string[]> = {
@@ -228,25 +227,25 @@ export function StaffOrderPortal() {
         data.catalogRows.find(
           (r) =>
             r.sku === sku &&
-            parserProductPriceKey(r.sku, r.name, rules) === `${sku}:full-set`,
+            productPriceKey(r.sku, r.name, rules) === `${sku}:full-set`,
         )?.price ??
         data.catalogRows.find((r) => r.sku === sku)?.price ??
         data.products.find((p) => p.sku === sku)?.salePrice ??
         0;
 
       for (const comp of components) {
-        const compKey = parserProductPriceKey(sku, comp, rules);
+        const compKey = productPriceKey(sku, comp, rules);
         const already = [...map.values()].some(
           (ex) =>
             ex.sku.trim().toUpperCase() === sku.trim().toUpperCase() &&
-            parserProductPriceKey(ex.sku, ex.name, rules) === compKey,
+            productPriceKey(ex.sku, ex.name, rules) === compKey,
         );
         if (already) continue;
-        const idKey = parserIdentityKey(sku, comp);
+        const idKey = catalogIdentityKey(sku, comp);
         if (!map.has(idKey)) {
           const price =
             data.catalogRows.find(
-              (r) => parserProductPriceKey(r.sku, r.name, rules) === compKey,
+              (r) => productPriceKey(r.sku, r.name, rules) === compKey,
             )?.price ?? (compKey === `${sku}:full-set` ? defaultPrice : 0);
           map.set(idKey, { sku, name: comp, price });
         }
@@ -257,7 +256,7 @@ export function StaffOrderPortal() {
   }, [data, rules]);
 
   const [selectedSku, selectedName] = productKey.split("|||");
-  const selectedPriceKey = parserProductPriceKey(
+  const selectedPriceKey = productPriceKey(
     selectedSku || "",
     selectedName || "",
     rules,
@@ -268,8 +267,8 @@ export function StaffOrderPortal() {
     return (
       choices.find(
         (c) =>
-          parserIdentityKey(c.sku, c.name) ===
-          parserIdentityKey(selectedSku, selectedName),
+          catalogIdentityKey(c.sku, c.name) ===
+          catalogIdentityKey(selectedSku, selectedName),
       )?.price ?? 0
     );
   }, [choices, selectedSku, selectedName]);
@@ -278,7 +277,7 @@ export function StaffOrderPortal() {
     if (!data || !selectedSku) return [];
     return data.inventoryRows.filter((row) => {
       if (row.sku !== selectedSku) return false;
-      const rowKey = parserProductPriceKey(row.sku, row.itemType, rules);
+      const rowKey = productPriceKey(row.sku, row.itemType, rules);
       const currentRule = rules.find(
         (r) => r.sku.toUpperCase() === selectedSku.toUpperCase(),
       );
@@ -337,7 +336,7 @@ export function StaffOrderPortal() {
             : ["S003:ao", "S003:quan"];
       const components = componentKeys.map((key) =>
         colorRows.find(
-          (row) => parserProductPriceKey(row.sku, row.itemType, rules) === key,
+          (row) => productPriceKey(row.sku, row.itemType, rules) === key,
         ),
       );
       return Boolean(
@@ -356,21 +355,21 @@ export function StaffOrderPortal() {
       );
       const exact = sameSkuRows.find(
         (row) =>
-          parserIdentityKey(row.sku, row.name) ===
-          parserIdentityKey(item.sku, item.productName),
+          catalogIdentityKey(row.sku, row.name) ===
+          catalogIdentityKey(item.sku, item.productName),
       );
       if (exact) return { price: exact.price, matched: true, error: "" };
 
-      const targetKey = parserProductPriceKey(item.sku, item.productName, rules);
+      const targetKey = productPriceKey(item.sku, item.productName, rules);
       const keyMatches = sameSkuRows.filter(
-        (row) => parserProductPriceKey(row.sku, row.name, rules) === targetKey,
+        (row) => productPriceKey(row.sku, row.name, rules) === targetKey,
       );
       if (keyMatches.length === 1) {
         return { price: keyMatches[0].price, matched: true, error: "" };
       }
       if (sameSkuRows.length === 1) {
         const onlyRow = sameSkuRows[0];
-        if (parserProductPriceKey(onlyRow.sku, onlyRow.name, rules) === targetKey) {
+        if (productPriceKey(onlyRow.sku, onlyRow.name, rules) === targetKey) {
           return { price: onlyRow.price, matched: true, error: "" };
         }
         return {
@@ -435,8 +434,8 @@ export function StaffOrderPortal() {
       const idx = current.findIndex(
         (it) =>
           it.productId === selectedProductId &&
-          parserIdentityKey(it.sku, it.productName) ===
-            parserIdentityKey(selectedSku, selectedName) &&
+          catalogIdentityKey(it.sku, it.productName) ===
+            catalogIdentityKey(selectedSku, selectedName) &&
           it.color === color &&
           it.size === size,
       );
@@ -504,14 +503,14 @@ export function StaffOrderPortal() {
         choices.find(
           (c) =>
             c.sku.toUpperCase() === it.sku.toUpperCase() &&
-            parserIdentityKey(c.sku, c.name) ===
-              parserIdentityKey(it.sku, it.productName),
+            catalogIdentityKey(c.sku, c.name) ===
+              catalogIdentityKey(it.sku, it.productName),
         ) ||
         choices.find(
           (c) =>
             c.sku.toUpperCase() === it.sku.toUpperCase() &&
-            parserProductPriceKey(c.sku, c.name, rules) ===
-              parserProductPriceKey(it.sku, it.productName, rules),
+            productPriceKey(c.sku, c.name, rules) ===
+              productPriceKey(it.sku, it.productName, rules),
         );
       const canonicalName = matchedChoice?.name || it.productName;
       const canonicalProductId =
@@ -889,7 +888,7 @@ export function StaffOrderPortal() {
                         choices.find(
                           (c) =>
                             c.sku.trim().toLocaleLowerCase("vi") === trimmedLower &&
-                            parserProductPriceKey(c.sku, c.name, rules) ===
+                            productPriceKey(c.sku, c.name, rules) ===
                               `${c.sku.trim().toUpperCase()}:full-set`,
                         ) ||
                         choices.find(

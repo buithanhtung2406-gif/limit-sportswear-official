@@ -44,7 +44,8 @@ export async function mutateJsonState<T>(
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const current = await readJsonState(key, createInitial, normalize);
-    const next = structuredClone(current.data);
+    // `current.data` was just parsed for this attempt, so it is safe to edit.
+    const next = current.data;
     change(next);
 
     const updated = await database

@@ -11,7 +11,7 @@ test("dedicated size exchange page uses existing action and persistent monthly a
   assert.match(page, /entry.action === "Đổi size" && entry.createdAt.startsWith\(selectedMonth\)/);
   assert.match(page, /<ExchangeSizeDialog key=\{selected.id\}[^>]*inline/);
 });
-const block = source.slice(source.indexOf('    if (action === "exchangeOrderSize")'), source.indexOf('    if (action === "updateOrder")'));
+const block = source.slice(source.indexOf('    if (action === "exchangeOrderSize")'), source.indexOf('    if (action === "recordInventoryChange")'));
 const code = ts.transpileModule(block, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 async function exchange(state, overrides = {}) {
   const run = new Function("action", "body", "mutateState", "displaySize", "text", "inventorySizeKey", "nowIso", "adjustInventoryForOrder", "addAudit", "NextResponse", `return (async () => { ${code} })()`);

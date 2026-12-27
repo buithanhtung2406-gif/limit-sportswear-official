@@ -1,3 +1,4 @@
+import { vietnamDateTime } from "./dates.ts";
 import type { ParsedOrderDraft } from "./order-message-parser";
 
 export type TelegramSettings = {
@@ -38,7 +39,13 @@ export const DEFAULT_TELEGRAM_SETTINGS: TelegramSettings = {
   webhookUrl: "",
 };
 
-function escapeHtml(value: string): string {
+/** "HH:mm - DD/MM/YYYY" theo giờ Việt Nam. */
+function nowLabel() {
+  const [date, time] = vietnamDateTime().split("T");
+  return `${time} - ${date.split("-").reverse().join("/")}`;
+}
+
+export function escapeHtml(value: string): string {
   return String(value ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -59,6 +66,7 @@ async function callTelegramApi<T = unknown>(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: payload ? JSON.stringify(payload) : undefined,
+      signal: AbortSignal.timeout(10_000),
     });
     const data = (await res.json()) as {
       ok?: boolean;
@@ -159,14 +167,6 @@ export async function setTelegramWebhook(
   });
 }
 
-export async function getTelegramWebhookInfo(token: string): Promise<{
-  ok: boolean;
-  result?: { url?: string; pending_update_count?: number; last_error_message?: string };
-  description?: string;
-}> {
-  return callTelegramApi(token, "getWebhookInfo");
-}
-
 export function formatOrderDraftPreviewMessage(draft: ParsedOrderDraft): string {
   const itemsText = draft.items.length
     ? draft.items
@@ -232,9 +232,6 @@ export function formatNewOrderMessage(order: {
       .join("\n");
   }
 
-  const now = new Date();
-  const timeStr = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")} - ${String(now.getDate()).padStart(2, "0")}/${String(now.getMonth() + 1).padStart(2, "0")}/${now.getFullYear()}`;
-
   return [
     `🛒 <b>ĐƠN HÀNG MỚI #${escapeHtml(order.code)}</b>`,
     `━━━━━━━━━━━━━━━━━━`,
@@ -243,7 +240,7 @@ export function formatNewOrderMessage(order: {
     itemsList ? `📦 <b>Sản phẩm:</b>\n${itemsList}` : "",
     `💵 <b>Tổng tiền:</b> <b>${moneyStr}</b> (${escapeHtml(order.paymentStatus || "Chưa thanh toán")})`,
     `🚚 <b>Kênh bán:</b> ${escapeHtml(order.salesChannel || "Tại cửa hàng")} · ${escapeHtml(order.shippingProvider || "Mặc định")}`,
-    `⏰ <i>${timeStr}</i>`,
+    `⏰ <i>${nowLabel()}</i>`,
   ]
     .filter(Boolean)
     .join("\n");
@@ -297,9 +294,6 @@ export function formatDailyReportMessage(params: {
 }
 
 export function formatTestMessage(shopName = "Limit Sportswear"): string {
-  const now = new Date();
-  const timeStr = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")} - ${String(now.getDate()).padStart(2, "0")}/${String(now.getMonth() + 1).padStart(2, "0")}/${now.getFullYear()}`;
-
   return [
     `🎉 <b>KẾT NỐI TELEGRAM BOT THÀNH CÔNG!</b>`,
     `━━━━━━━━━━━━━━━━━━`,
@@ -309,6 +303,6 @@ export function formatTestMessage(shopName = "Limit Sportswear"): string {
     `  • ⚠️ Nhận cảnh báo khi kho hàng sắp hết`,
     `  • 📊 Xem báo cáo doanh thu (/baocao)`,
     `  • 📝 Dán tin nhắn Zalo vào đây để Bot tự bóc tách và lên đơn`,
-    `⏰ <i>${timeStr}</i>`,
+    `⏰ <i>${nowLabel()}</i>`,
   ].join("\n");
 }

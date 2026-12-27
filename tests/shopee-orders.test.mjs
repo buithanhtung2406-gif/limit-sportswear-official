@@ -2,19 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import ts from "typescript";
+import * as shopee from "../lib/shopee.ts";
+import { loadStoreRoute } from "./helpers/store-route.mjs";
 const route = await readFile(new URL("../app/api/store/route.ts", import.meta.url), "utf8");
-const statusCode = route.slice(route.indexOf("function returnedShopeeStatus("), route.indexOf("function normalizeState("));
-const rowCode = statusCode + route.slice(route.indexOf("function shopeeRow("), route.indexOf("function spxReceivable("));
-const importCode = route.slice(route.indexOf('    if (action === "importMonthlyWorkbookRows")'), route.indexOf('    if (action === "importProducts")'));
+const rowCode = route.slice(route.indexOf("function shopeeRow("), route.indexOf("function spxReceivable("));
+const importCode = route.slice(route.indexOf('    if (action === "importMonthlyWorkbookRows")'), route.indexOf('    if (action === "saveTaxDeclaration")'));
 const deleteCode = route.slice(route.indexOf('    if (action === "deleteShopeeOrder") {', route.indexOf("export async function POST")), route.indexOf('    if (action === "saveWorkbookRow") {', route.indexOf("export async function POST")));
-const inventoryCode = route.slice(
-  route.indexOf("function catalogIdentityKey"),
-  route.indexOf("function adjustInventoryForShopeeRow"),
-);
 async function run(state, body) {
   const code = ts.transpileModule(`${rowCode}\n${importCode}\n${deleteCode}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const fn = new Function("action", "body", "text", "amount", "monthFrom", "mutateState", "addAudit", "adjustInventoryForShopeeRow", "NextResponse", "jsonError", `return (async () => { ${code} })()`);
-  return fn(body.action || "importMonthlyWorkbookRows", { sheet: "shopee", editingMonth: "2026-09", ...body }, (v) => String(v || "").trim(), (v) => Number(v) || 0, (v) => String(v || "").slice(0, 7), async (change) => { const draft = structuredClone(state); change(draft); Object.assign(state, draft); }, () => {}, (_state, row, direction) => { row.stockDeducted = direction < 0; row.stockIssue = ""; return true; }, { json: (v) => v }, (error) => ({ error }));
+  const fn = new Function("action", "body", "text", "amount", "monthFrom", "mutateState", "addAudit", "adjustInventoryForShopeeRow", "NextResponse", "jsonError", ...Object.keys(shopee), `return (async () => { ${code} })()`);
+  return fn(body.action || "importMonthlyWorkbookRows", { sheet: "shopee", editingMonth: "2026-09", ...body }, (v) => String(v || "").trim(), (v) => Number(v) || 0, (v) => String(v || "").slice(0, 7), async (change) => { const draft = structuredClone(state); change(draft); Object.assign(state, draft); }, () => {}, (_state, row, direction) => { row.stockDeducted = direction < 0; row.stockIssue = ""; return true; }, { json: (v) => v }, (error) => ({ error }), ...Object.values(shopee));
 }
 const fixture = () => ({ nextId: 100, shopeeRows: [
   { id: 1, trackingCode: "TRACK-A", orderDate: "2026-09-02", productName: "Old", quantity: 1 },
@@ -118,14 +115,8 @@ test("received Shopee orders still count even when the status mentions a possibl
     460_000,
   );
 });
-test("inventory lookup uses SKU, color and size without matching the Shopee product name", () => {
-  const code = ts.transpileModule(inventoryCode, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  const adjustInventoryForOrder = new Function(
-    "text",
-    `${code}; return adjustInventoryForOrder;`,
-  )((value) => String(value || "").trim());
+test("inventory lookup uses SKU, color and size without matching the Shopee product name", async () => {
+  const { adjustInventoryForOrder } = await loadStoreRoute();
   const state = {
     inventoryRows: [{
       id: 1,

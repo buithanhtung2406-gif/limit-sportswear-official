@@ -2,37 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import ts from "typescript";
+import { catalogIdentityKey, fullSetDefinition, productPriceKey } from "../lib/combo-rules.ts";
 const source = await readFile(new URL("../app/api/store/route.ts", import.meta.url), "utf8");
 const start = source.indexOf('    if (action === "recordInventoryChange")');
 const block = source.slice(start, source.indexOf('    if (action === "deleteInventoryChange")', start));
 const code = ts.transpileModule(block, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-const identity = (sku, name) => `${sku}:${String(name).trim().toLowerCase()}`;
-const priceKey = (sku, name) => {
-  const normalizedSku = String(sku).toUpperCase();
-  const normalizedName = String(name).trim().toLowerCase();
-  if (normalizedSku === "S001") {
-    if (normalizedName.includes("full set") || normalizedName.includes("set ba lỗ")) return "S001:full-set";
-    if (normalizedName.includes("chân váy")) return "S001:chan-vay";
-    if (normalizedName.includes("ba lỗ") || normalizedName.includes("áo")) return "S001:ao";
-  }
-  if (normalizedSku === "S002") {
-    if (normalizedName.includes("full set") || normalizedName.includes("set yoga")) return "S002:full-set";
-    if (normalizedName.includes("quần")) return "S002:quan";
-    if (normalizedName.includes("bra")) return "S002:bra";
-    if (normalizedName.includes("áo")) return "S002:ao";
-  }
-  if (normalizedSku === "S003") {
-    if (normalizedName.includes("full set") || normalizedName.includes("set")) return "S003:full-set";
-    if (normalizedName.includes("quần")) return "S003:quan";
-    if (normalizedName.includes("áo")) return "S003:ao";
-  }
-  return identity(normalizedSku, normalizedName);
-};
+const inventorySizeKey = size => ({ S: "sizeS", M: "sizeM", L: "sizeL" })[size];
 async function record(state, eventType, overrides = {}) {
-  const run = new Function("action", "body", "text", "amount", "displaySize", "jsonError", "mutateState", "catalogIdentityKey", "productPriceKey", "addAudit", "NextResponse", `return (async () => { ${code} })()`);
+  const run = new Function("action", "body", "text", "amount", "displaySize", "jsonError", "mutateState", "catalogIdentityKey", "productPriceKey", "fullSetDefinition", "inventorySizeKey", "addAudit", "NextResponse", `return (async () => { ${code} })()`);
   return run("recordInventoryChange", { entry: { eventType, transactionDate: "2026-09-18", sku: "S001", itemType: "Ba lỗ", color: "Navy", size: "M", quantity: 2, ...overrides } }, value => String(value ?? "").trim(), Number, value => value, error => ({ error }), async fn => {
     const next = structuredClone(state); fn(next); Object.assign(state, next);
-  }, identity, priceKey, () => {}, { json: value => value });
+  }, catalogIdentityKey, productPriceKey, fullSetDefinition, inventorySizeKey, () => {}, { json: value => value });
 }
 const fixture = () => ({ inventoryRows: [{ id: 1, snapshotDate: "2026-09-17", sku: "S001", itemType: "Ba lỗ", color: "Navy", sizeS: 0, sizeM: 5, sizeL: 0, freeSize: 0, oversize: 0, total: 5 }], products: [], catalogRows: [], movements: [], nextId: 2 });
 test("receipt, return and defective goods adjust existing variants without adding products", async () => {

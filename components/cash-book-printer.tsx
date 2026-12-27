@@ -1,16 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { vietnamMonthKey } from "@/lib/dates";
 import {
   Printer,
   FileSpreadsheet,
   Settings2,
   ChevronDown,
   ChevronUp,
-  Calendar,
   Building2,
-  Check,
-  RotateCcw,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -195,11 +193,11 @@ export function CashBookPrinterDialog({
 }: CashBookPrinterDialogProps) {
   const [bookType, setBookType] = useState<"Thu" | "Chi" | "Quỹ">(defaultType);
   const [periodMode, setPeriodMode] = useState<"month" | "quarter">("month");
-  const [month, setMonth] = useState(selectedMonth || new Date().toISOString().slice(0, 7));
+  const [month, setMonth] = useState(selectedMonth || vietnamMonthKey());
 
   // Determine current quarter
-  const currentYear = Number((selectedMonth || new Date().toISOString()).slice(0, 4));
-  const currentMonthIdx = Number((selectedMonth || new Date().toISOString()).slice(5, 7)) - 1;
+  const currentYear = Number((selectedMonth || vietnamMonthKey()).slice(0, 4));
+  const currentMonthIdx = Number((selectedMonth || vietnamMonthKey()).slice(5, 7)) - 1;
   const initialQ = defaultQuarter || `${currentYear}-Q${Math.floor(currentMonthIdx / 3) + 1}`;
   const [quarter, setQuarter] = useState(initialQ);
 
