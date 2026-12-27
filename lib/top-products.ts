@@ -11,12 +11,18 @@ export type SoldLine = {
   quantity: number;
 };
 
+export type SoldCount = { label: string; quantity: number };
+export type ColorSizeCount = { color: string; size: string; quantity: number };
+
 export type TopProduct = {
   sku: string;
   name: string;
   quantity: number;
   orders: number;
-  variants: Array<{ label: string; quantity: number }>;
+  /** Từng cặp màu + size, không phân biệt mua set hay món lẻ. */
+  colorSizes: ColorSizeCount[];
+  /** Như trên nhưng tách riêng nguyên set và từng món lẻ. */
+  variants: SoldCount[];
 };
 
 type SetRule = {
@@ -28,6 +34,19 @@ type SetRule = {
 
 export function isTopProductsChart(value: unknown): value is TopProductsChart {
   return ["cards", "table", "bar", "pie"].includes(String(value));
+}
+
+function addCount(counts: Map<string, SoldCount>, label: string, quantity: number) {
+  const key = label.normalize("NFC").toLocaleLowerCase("vi");
+  const existing = counts.get(key);
+  if (existing) existing.quantity += quantity;
+  else counts.set(key, { label, quantity });
+}
+
+function sortedCounts(counts: Map<string, SoldCount>) {
+  return [...counts.values()].sort(
+    (a, b) => b.quantity - a.quantity || a.label.localeCompare(b.label, "vi"),
+  );
 }
 
 export function rankTopProducts(
@@ -48,7 +67,8 @@ export function rankTopProducts(
       productName: string;
       quantity: number;
       orders: Set<string>;
-      variants: Map<string, { label: string; quantity: number }>;
+      colorSizes: Map<string, ColorSizeCount>;
+      variants: Map<string, SoldCount>;
     }
   >();
   let missingSkuQuantity = 0;
@@ -70,24 +90,24 @@ export function rankTopProducts(
     }
     let group = groups.get(sku);
     if (!group) {
-      group = { productName: line.productName.trim(), quantity: 0, orders: new Set(), variants: new Map() };
+      group = { productName: line.productName.trim(), quantity: 0, orders: new Set(), colorSizes: new Map(), variants: new Map() };
       groups.set(sku, group);
     }
     group.quantity += line.quantity;
     group.orders.add(line.orderKey);
 
-    const color = line.color.trim() || "Chưa ghi màu";
-    const label = [
-      pieceName(sku, line.productName),
-      color.charAt(0).toLocaleUpperCase("vi") + color.slice(1),
-      line.size.trim() || "Chưa ghi size",
-    ]
-      .filter(Boolean)
-      .join(" · ");
-    const variantKey = label.normalize("NFC").toLocaleLowerCase("vi");
-    const variant = group.variants.get(variantKey);
-    if (variant) variant.quantity += line.quantity;
-    else group.variants.set(variantKey, { label, quantity: line.quantity });
+    const rawColor = line.color.trim() || "Chưa ghi màu";
+    const color = rawColor.charAt(0).toLocaleUpperCase("vi") + rawColor.slice(1);
+    const size = line.size.trim() || "Chưa ghi size";
+    const pairKey = `${color}|${size}`.normalize("NFC").toLocaleLowerCase("vi");
+    const pair = group.colorSizes.get(pairKey);
+    if (pair) pair.quantity += line.quantity;
+    else group.colorSizes.set(pairKey, { color, size, quantity: line.quantity });
+    addCount(
+      group.variants,
+      [pieceName(sku, line.productName), color, size].filter(Boolean).join(" · "),
+      line.quantity,
+    );
   }
 
   const displayName = (sku: string, fallback: string) => {
@@ -112,9 +132,13 @@ export function rankTopProducts(
       name: displayName(sku, group.productName),
       quantity: group.quantity,
       orders: group.orders.size,
-      variants: [...group.variants.values()].sort(
-        (a, b) => b.quantity - a.quantity || a.label.localeCompare(b.label, "vi"),
+      colorSizes: [...group.colorSizes.values()].sort(
+        (a, b) =>
+          b.quantity - a.quantity ||
+          a.color.localeCompare(b.color, "vi") ||
+          a.size.localeCompare(b.size, "vi"),
       ),
+      variants: sortedCounts(group.variants),
     }));
   return { products, missingSkuQuantity };
 }

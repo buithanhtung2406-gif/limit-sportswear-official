@@ -34,15 +34,37 @@ test("ranks products by units sold and breaks them down by piece, color and size
     products: [
       {
         sku: "S001", name: "SET ba lỗ - chân váy", quantity: 5, orders: 2,
+        colorSizes: [
+          { color: "Chưa ghi màu", size: "Chưa ghi size", quantity: 3 },
+          { color: "Đen", size: "M", quantity: 2 },
+        ],
         variants: [
           { label: "Set ba lỗ chân váy · Chưa ghi màu · Chưa ghi size", quantity: 3 },
           { label: "Ba lỗ · Đen · M", quantity: 2 },
         ],
       },
-      { sku: "K01", name: "Khăn", quantity: 3, orders: 1, variants: [{ label: "Đen · M", quantity: 3 }] },
+      { sku: "K01", name: "Khăn", quantity: 3, orders: 1, colorSizes: [{ color: "Đen", size: "M", quantity: 3 }], variants: [{ label: "Đen · M", quantity: 3 }] },
     ],
     missingSkuQuantity: 4,
   });
+});
+
+test("colour and size stay paired across sets and single pieces", () => {
+  const { products } = rankTopProducts(
+    [
+      line("a", "S001", 2, { size: "L" }),
+      line("b", "S001", 1, { size: "L", productName: "Ba lỗ" }),
+      line("c", "S001", 4, { color: "Trắng", size: "S" }),
+      line("d", "S001", 1, { size: "S" }),
+    ],
+    options,
+  );
+  assert.deepEqual(products[0].colorSizes, [
+    { color: "Trắng", size: "S", quantity: 4 },
+    { color: "Đen", size: "L", quantity: 3 },
+    { color: "Đen", size: "S", quantity: 1 },
+  ]);
+  assert.equal(products[0].variants.length, 4);
 });
 
 test("ties go to the product with more orders and the list is capped", () => {
