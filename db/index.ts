@@ -1,24 +1,30 @@
-import { env } from "cloudflare:workers";
-import { drizzle } from "drizzle-orm/d1";
+import postgres from "postgres";
+import { drizzle } from "drizzle-orm/postgres-js";
 import * as schema from "./schema";
 
 type RuntimeEnv = {
-  DB?: Parameters<typeof drizzle>[0];
+  DATABASE_URL?: string;
+  NETLIFY_DB_URL?: string;
   ADMIN_PASSWORD?: string;
   ADMIN_SESSION_TOKEN?: string;
 };
 
+let client: ReturnType<typeof postgres> | undefined;
+let database: ReturnType<typeof drizzle<typeof schema>> | undefined;
+
 export function getRuntimeEnv() {
-  return env as RuntimeEnv;
+  return process.env as RuntimeEnv;
 }
 
 export function getDb() {
-  const runtimeEnv = getRuntimeEnv();
-  if (!runtimeEnv.DB) {
+  const env = getRuntimeEnv();
+  const databaseUrl = env.DATABASE_URL || env.NETLIFY_DB_URL;
+  if (!databaseUrl) {
     throw new Error(
-      "Cloudflare D1 binding `DB` is unavailable. Set the `d1` field in .openai/hosting.json to `DB` or let your control plane inject the real binding values before using the database."
+      "Chưa cấu hình DATABASE_URL hoặc NETLIFY_DB_URL trong Netlify. Hãy kết nối PostgreSQL trước khi chạy ứng dụng.",
     );
   }
-
-  return drizzle(runtimeEnv.DB, { schema });
+  if (!client) client = postgres(databaseUrl, { max: 5, prepare: false });
+  if (!database) database = drizzle(client, { schema });
+  return database;
 }

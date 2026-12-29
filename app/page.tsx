@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useDashboardUpdates } from "@/lib/use-dashboard-updates";
 import { TopProducts } from "@/components/top-products";
 import { colorSummary } from "@/lib/color-summary";
 import { comparePrevious, DashboardOverview, type PreviousPeriod } from "@/components/dashboard-overview";
@@ -28,7 +27,6 @@ const money = new Intl.NumberFormat("vi-VN", { style: "currency", currency: "VND
 const weekdays = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"];
 
 export default function Dashboard() {
-  const liveRevision = useDashboardUpdates();
   const [month, setMonth] = useState(() => { const now = new Date(); return new Date(now.getFullYear(), now.getMonth(), 1); });
   const [periodMode, setPeriodMode] = useState<"month" | "week">("month");
   const [weekAnchor, setWeekAnchor] = useState(() => new Date().toISOString().slice(0, 10));
@@ -39,7 +37,7 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const monthKey = `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, "0")}`;
-  useEffect(() => { let active = true; setLoading(true); setLoadError(false); fetch(`/api/store?view=dashboard&month=${monthKey}&period=${periodMode}&date=${weekAnchor}`, { cache: "no-store" }).then((response) => response.ok ? response.json() : Promise.reject()).then((next: Partial<DashboardData>) => { if (!active) return; const settings = { ...defaultDashboardSettings, ...(next.dashboardSettings || {}) }; setData({ month: typeof next.month === "string" ? next.month : monthKey, period: next.period || { mode: periodMode, start: `${monthKey}-01`, end: `${monthKey}-31` }, dashboardSettings: settings, summary: { ...emptyData.summary, ...(next.summary || {}) }, days: Array.isArray(next.days) ? next.days : [], cashExpenses: Array.isArray(next.cashExpenses) ? next.cashExpenses : [], inventory: Array.isArray(next.inventory) ? next.inventory : [], inventorySnapshotDate: typeof next.inventorySnapshotDate === "string" ? next.inventorySnapshotDate : "", inventorySnapshots: Array.isArray(next.inventorySnapshots) ? next.inventorySnapshots : [], channelSummary: Array.isArray(next.channelSummary) ? next.channelSummary : [], citySummary: Array.isArray(next.citySummary) ? next.citySummary : [], topProducts: next.topProducts || emptyData.topProducts, previous: next.previous || null }); if (!preferenceLoaded) { setPreferenceLoaded(true); setPeriodMode(settings.defaultPeriod); } }).catch(() => { if (active) { setLoadError(true); setData({ ...emptyData, month: monthKey }); } }).finally(() => active && setLoading(false)); return () => { active = false; }; }, [monthKey, periodMode, weekAnchor, preferenceLoaded, liveRevision]);
+  useEffect(() => { let active = true; setLoading(true); setLoadError(false); fetch(`/api/store?view=dashboard&month=${monthKey}&period=${periodMode}&date=${weekAnchor}`, { cache: "no-store" }).then((response) => response.ok ? response.json() : Promise.reject()).then((next: Partial<DashboardData>) => { if (!active) return; const settings = { ...defaultDashboardSettings, ...(next.dashboardSettings || {}) }; setData({ month: typeof next.month === "string" ? next.month : monthKey, period: next.period || { mode: periodMode, start: `${monthKey}-01`, end: `${monthKey}-31` }, dashboardSettings: settings, summary: { ...emptyData.summary, ...(next.summary || {}) }, days: Array.isArray(next.days) ? next.days : [], cashExpenses: Array.isArray(next.cashExpenses) ? next.cashExpenses : [], inventory: Array.isArray(next.inventory) ? next.inventory : [], inventorySnapshotDate: typeof next.inventorySnapshotDate === "string" ? next.inventorySnapshotDate : "", inventorySnapshots: Array.isArray(next.inventorySnapshots) ? next.inventorySnapshots : [], channelSummary: Array.isArray(next.channelSummary) ? next.channelSummary : [], citySummary: Array.isArray(next.citySummary) ? next.citySummary : [], topProducts: next.topProducts || emptyData.topProducts, previous: next.previous || null }); if (!preferenceLoaded) { setPreferenceLoaded(true); setPeriodMode(settings.defaultPeriod); } }).catch(() => { if (active) { setLoadError(true); setData({ ...emptyData, month: monthKey }); } }).finally(() => active && setLoading(false)); return () => { active = false; }; }, [monthKey, periodMode, weekAnchor, preferenceLoaded]);
   const byDate = useMemo(() => Object.fromEntries(data.days.map((day) => [day.date, day])), [data.days]);
   const byDay = useMemo(() => Object.fromEntries(data.days.map((day) => [Number(day.date.slice(8, 10)), day])), [data.days]);
   const firstOffset = (new Date(month.getFullYear(), month.getMonth(), 1).getDay() + 6) % 7;

@@ -37,11 +37,6 @@ yarn-error.log*
 # typescript
 next-env.d.ts
 *.tsbuildinfo
-/dist/
-/.wrangler/
-/.sites-runtime/
-/outputs/
-/work/
 /2026-09-07/
 
 # Local Netlify folder

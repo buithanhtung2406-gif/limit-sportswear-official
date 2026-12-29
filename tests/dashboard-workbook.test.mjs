@@ -73,18 +73,12 @@ test("uses an HTTP session cookie on localhost and HTTPS in production", async (
   assert.match(password, /secure: new URL\(request\.url\)\.protocol === "https:"/);
 });
 
-test("keeps browser assets stable across deployments and recovers stale module loads", async () => {
-  const vite = await readFile(
-    new URL("../vite.config.ts", import.meta.url),
-    "utf8",
-  );
+test("recovers stale module loads after a deployment", async () => {
   const layout = await readFile(
     new URL("../app/layout.tsx", import.meta.url),
     "utf8",
   );
 
-  assert.match(vite, /entryFileNames: "assets\/\[name\]\.js"/);
-  assert.match(vite, /chunkFileNames: "assets\/\[name\]\.js"/);
   assert.match(layout, /dynamically imported module/);
   assert.match(layout, /limit-asset-recovery/);
 });
@@ -484,24 +478,16 @@ test("prepares an authenticated backup and a guarded Netlify PostgreSQL import",
     new URL("../app/ke-toan/page.tsx", import.meta.url),
     "utf8",
   );
-  const nextConfig = await readFile(
-    new URL("../next.config.mjs", import.meta.url),
-    "utf8",
-  );
   const postgresSchema = await readFile(
-    new URL("../db/netlify-schema.ts", import.meta.url),
+    new URL("../db/schema.ts", import.meta.url),
     "utf8",
   );
   const importScript = await readFile(
     new URL("../scripts/migrate-netlify-db.mjs", import.meta.url),
     "utf8",
   );
-  const migrationGuide = await readFile(
-    new URL("../NETLIFY-MIGRATION.md", import.meta.url),
-    "utf8",
-  );
-  const netlifyDrizzleConfig = await readFile(
-    new URL("../drizzle.netlify.config.ts", import.meta.url),
+  const readme = await readFile(
+    new URL("../README.md", import.meta.url),
     "utf8",
   );
   const netlifyConfig = await readFile(
@@ -513,18 +499,14 @@ test("prepares an authenticated backup and a guarded Netlify PostgreSQL import",
   assert.match(storeRoute, /Đăng nhập khu kế toán để sao lưu dữ liệu/);
   assert.match(storeRoute, /limit-sportswear-backup-v1/);
   assert.match(accounting, /Tải bản sao dữ liệu/);
-  assert.match(nextConfig, /process\.env\.NETLIFY/);
-  assert.match(nextConfig, /db\/netlify\.ts/);
   assert.match(postgresSchema, /pgTable\("app_state"/);
   assert.match(importScript, /FOR UPDATE/);
   assert.match(importScript, /dừng nhập để tránh ghi đè/);
   assert.match(importScript, /SELECT key FROM admin_credentials FOR UPDATE/);
   assert.match(importScript, /to_regclass\('public\.app_state'\)/);
   assert.doesNotMatch(importScript, /CREATE TABLE IF NOT EXISTS app_state/);
-  assert.match(netlifyDrizzleConfig, /\.\/netlify\/database\/migrations/);
-  assert.doesNotMatch(netlifyDrizzleConfig, /out:\s*["']\.\/drizzle\//);
-  assert.match(netlifyConfig, /NETLIFY=1 npm run build:netlify/);
-  assert.match(migrationGuide, /ADMIN_SESSION_TOKEN/);
+  assert.match(netlifyConfig, /command = "npm run build"/);
+  assert.match(readme, /ADMIN_SESSION_TOKEN/);
   const dryRun = execFileSync(
     process.execPath,
     [
