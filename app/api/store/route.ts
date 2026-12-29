@@ -2462,15 +2462,8 @@ export async function GET(request: Request) {
     (sum, order) => sum + order.revenue,
     0,
   );
-  const shopeeReceived = monthShopeeOrders.reduce(
-    (sum, order) => sum + order.received,
-    0,
-  );
   // Monthly entered total is authoritative; do not double count per-order fees.
   const platformFees = periodMode === "month" ? data.monthlyPlatformFees[month] || 0 : 0;
-  const cashIncome = monthCash
-    .filter((entry) => entry.type === "Thu")
-    .reduce((sum, entry) => sum + entry.amount, 0);
   const cashExpense = monthCash
     .filter((entry) => entry.type === "Chi")
     .reduce((sum, entry) => sum + entry.amount, 0);

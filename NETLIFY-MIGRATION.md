@@ -35,7 +35,7 @@ Không đưa các giá trị trên vào Git, file cấu hình công khai hoặc 
 
 - `netlify.toml` dùng Next.js runtime và Node 22.
 - Migration PostgreSQL nằm trong `netlify/database/migrations/`, đúng quy ước deploy của Netlify và tách khỏi thư mục `drizzle/` của Cloudflare D1.
-- `next.config.ts` chọn adapter PostgreSQL khi Netlify build; build Sites giữ nguyên adapter D1. Runtime đọc `DATABASE_URL` hoặc `NETLIFY_DB_URL`.
+- `next.config.mjs` chọn adapter PostgreSQL khi Netlify build; build Sites giữ nguyên adapter D1. Runtime đọc `DATABASE_URL` hoặc `NETLIFY_DB_URL`.
 - Dữ liệu hoạt động tiếp tục nằm trong một hàng `app_state` có version compare-and-swap để giữ nguyên cách chống ghi đè đồng thời.
 - Không xuất hoặc nhập hash đăng nhập D1. Mật khẩu được đặt lại bằng secret Netlify, sau đó chức năng đổi mật khẩu của web lưu hash trong PostgreSQL.
 - Việc chuyển domain và cấu hình Netlify cần quyền truy cập tài khoản Netlify/nhà cung cấp database; bước chuẩn bị này chưa thay đổi site đang hoạt động.

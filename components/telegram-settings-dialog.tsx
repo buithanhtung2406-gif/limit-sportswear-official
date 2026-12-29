@@ -8,7 +8,6 @@ import {
   AlertTriangle,
   BarChart3,
   Check,
-  ExternalLink,
   HelpCircle,
   RefreshCw,
   Sparkles,
@@ -30,7 +29,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
-import { type TelegramSettings, DEFAULT_TELEGRAM_SETTINGS } from "@/lib/telegram";
+import type { TelegramSettings } from "@/lib/telegram";
 
 type Post = (payload: unknown, success: string) => Promise<unknown>;
 

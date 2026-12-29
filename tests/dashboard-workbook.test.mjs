@@ -485,7 +485,7 @@ test("prepares an authenticated backup and a guarded Netlify PostgreSQL import",
     "utf8",
   );
   const nextConfig = await readFile(
-    new URL("../next.config.ts", import.meta.url),
+    new URL("../next.config.mjs", import.meta.url),
     "utf8",
   );
   const postgresSchema = await readFile(

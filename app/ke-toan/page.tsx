@@ -535,18 +535,6 @@ const isReturnedShopeeStatus = (status: string) =>
 const isInactiveShopeeStatus = (status: string) =>
   isCanceledShopeeStatus(status) || isReturnedShopeeStatus(status);
 
-function shopeeMonthMetrics(rows: ShopeeRow[], month: string) {
-  return shopeeOrderSummaries(rows)
-    .filter((item) => item.date.startsWith(month))
-    .reduce(
-      (result, item) => ({
-        revenue: result.revenue + item.revenue,
-        received: result.received + item.received,
-        fees: result.fees + item.fees,
-      }),
-      { revenue: 0, received: 0, fees: 0 },
-    );
-}
 
 const currentMonthKey = () => {
   const now = new Date();
@@ -4249,13 +4237,6 @@ function inventorySizes(row: InventoryRow) {
 
 function stockStatus(stock: number, threshold = 5) {
   return stock === 0 ? "Hết hàng" : stock <= threshold ? "Sắp hết" : "Còn hàng";
-}
-function stockTone(stock: number) {
-  if (stock === 0) return "bg-[#fee2e2] hover:bg-[#fecaca]";
-  if (stock < 3) return "bg-[#ffedd5] hover:bg-[#fed7aa]";
-  if (stock <= 5) return "";
-  if (stock <= 10) return "bg-[#fef3c7] hover:bg-[#fde68a]";
-  return "bg-[#dcfce7] hover:bg-[#bbf7d0]";
 }
 
 function InventoryTable({
